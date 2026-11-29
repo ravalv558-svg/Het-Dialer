@@ -18,7 +18,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -95,13 +94,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -110,8 +107,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.data.PersonalizationManager
+import com.example.ui.components.DialpadCallButtonVisual
 import com.example.ui.components.rememberColorOsDialPadRipple
 import com.example.model.AppBackgroundStyle
 import com.example.model.CallDirection
@@ -121,6 +118,7 @@ import com.example.model.CallHistoryLayoutStyle
 import com.example.model.CallLogItem
 import com.example.model.ContactItem
 import com.example.model.DialpadButtonVisualStyle
+import com.example.model.DialpadCallButtonStyle
 import com.example.model.OutgoingSimPreference
 import com.example.model.SimAccountInfo
 import com.example.model.SpeedDialEntry
@@ -1756,12 +1754,17 @@ private fun ColorOsDialPadSheet(
                             enabled = personalization.animations.microInteractionsEnabled
                         )
 
+                        val selectedCallButtonStyle = personalization.homeDialer.callButtonStyle
+                        val isPhotoCallButton = selectedCallButtonStyle == DialpadCallButtonStyle.DEVASHISH_PHOTO
                         Box(
                             modifier = Modifier
                                 .height(callPhotoHeight)
                                 .widthIn(min = callVisualWidth)
                                 .scale(callScaleAnim.value)
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(
+                                    if (isPhotoCallButton) RoundedCornerShape(16.dp)
+                                    else RoundedCornerShape(callVisualHeight / 2)
+                                )
                                 .clickable(
                                     interactionSource = callInteraction,
                                     indication = callRipple
@@ -1783,11 +1786,16 @@ private fun ColorOsDialPadSheet(
                                 .testTag("dialpad_call_button"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.het_phone_call_button),
-                                contentDescription = "Call",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.height(callPhotoHeight)
+                            DialpadCallButtonVisual(
+                                style = selectedCallButtonStyle,
+                                config = personalization,
+                                modifier = if (isPhotoCallButton) {
+                                    Modifier.size(width = callVisualWidth, height = callPhotoHeight)
+                                } else {
+                                    Modifier.size(width = callVisualWidth, height = callVisualHeight)
+                                },
+                                iconSize = callIconSize,
+                                contentDescription = "Call"
                             )
                         }
                     }

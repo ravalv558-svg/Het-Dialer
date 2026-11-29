@@ -230,7 +230,7 @@ class P1ReleaseR8ConfigurationRobolectricTest {
         AppBackgroundStyle.entries.forEach { assertEquals(it, AppBackgroundStyle.fromName(it.name)) }
         ButtonShapeStyle.entries.forEach { assertEquals(it, ButtonShapeStyle.fromName(it.name)) }
         DialpadButtonVisualStyle.entries.forEach { assertEquals(it, DialpadButtonVisualStyle.fromName(it.name)) }
-        assertEquals(8, DialpadCallButtonStyle.entries.size)
+        assertEquals(9, DialpadCallButtonStyle.entries.size)
         DialpadCallButtonStyle.entries.forEach { assertEquals(it, DialpadCallButtonStyle.fromName(it.name)) }
         ButtonSizeScale.entries.forEach { assertEquals(it, ButtonSizeScale.fromName(it.name)) }
         ContactHeaderStyle.entries.forEach { assertEquals(it, ContactHeaderStyle.fromName(it.name)) }

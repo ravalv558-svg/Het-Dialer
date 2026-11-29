@@ -49,6 +49,7 @@ import com.example.data.PersonalizationManager
 import com.example.model.CallDirectionIconStyle
 import com.example.model.CallHistoryLayoutStyle
 import com.example.model.DialpadButtonVisualStyle
+import com.example.model.DialpadCallButtonStyle
 import com.example.model.OngoingButtonVisualStyle
 import com.example.model.PersonalizationCategory
 import com.example.model.PersonalizationConfig
@@ -318,7 +319,10 @@ private fun DialerMiniPreview(
             style = config.homeDialer.callButtonStyle,
             config = config,
             modifier = Modifier
-                .size(width = 76.dp, height = 40.dp)
+                .size(
+                    width = 76.dp,
+                    height = if (config.homeDialer.callButtonStyle == DialpadCallButtonStyle.DEVASHISH_PHOTO) 48.dp else 40.dp
+                )
                 .testTag("live_preview_call_button"),
             iconSize = 19.dp,
             contentDescription = "Preview Call Button"

@@ -125,6 +125,11 @@ enum class DialpadCallButtonStyle(
     val subtitle: String,
     val isPremiumTierInRelease: Boolean
 ) {
+    DEVASHISH_PHOTO(
+        label = "Devashish Photo",
+        subtitle = "Default photo cutout",
+        isPremiumTierInRelease = false
+    ),
     CLASSIC_PHONE(
         label = "Classic Phone",
         subtitle = "Clean standard telephone handset",
@@ -167,8 +172,10 @@ enum class DialpadCallButtonStyle(
     );
 
     companion object {
+        val DEFAULT: DialpadCallButtonStyle = DEVASHISH_PHOTO
+
         fun fromName(value: String?): DialpadCallButtonStyle =
-            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: CLASSIC_PHONE
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: DEFAULT
     }
 }
 
@@ -329,7 +336,7 @@ data class HomeDialerConfig(
     val dialpadButtonStyle: DialpadButtonVisualStyle = DialpadButtonVisualStyle.CLEAN_SOLID,
     val dialpadButtonSize: ButtonSizeScale = ButtonSizeScale.STANDARD,
     val dialpadGlassSheet: Boolean = false,
-    val callButtonStyle: DialpadCallButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE
+    val callButtonStyle: DialpadCallButtonStyle = DialpadCallButtonStyle.DEVASHISH_PHOTO
 )
 
 data class ContactsAppearanceConfig(

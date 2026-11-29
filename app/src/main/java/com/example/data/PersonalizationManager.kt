@@ -24,6 +24,7 @@ import com.example.model.ButtonShapeStyle
 import com.example.model.PersonalizationConfig
 import com.example.model.SavedCustomTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -198,7 +199,7 @@ object PersonalizationManager {
         val serializedJson = withContext(Dispatchers.Default) {
             sanitized.toJson().toString()
         }
-        return withContext(Dispatchers.IO) {
+        return withContext(NonCancellable + Dispatchers.IO) {
             synchronized(persistenceLock) {
                 appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()

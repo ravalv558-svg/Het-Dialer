@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -22,8 +23,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.model.DialpadCallButtonStyle
 import com.example.model.PersonalizationConfig
 import com.example.ui.personalization.isPersonalizationDark
@@ -40,10 +44,26 @@ fun DialpadCallButtonVisual(
     iconSize: Dp = 28.dp,
     contentDescription: String? = null
 ) {
+    if (style == DialpadCallButtonStyle.DEVASHISH_PHOTO) {
+        Box(
+            modifier = modifier,
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.het_phone_call_button),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        return
+    }
+
     val isDark = isPersonalizationDark(config)
     val pillShape = RoundedCornerShape(percent = 50)
 
     val shadowColor = when (style) {
+        DialpadCallButtonStyle.DEVASHISH_PHOTO -> Color.Transparent
         DialpadCallButtonStyle.CLASSIC_PHONE -> Color(0xFF12C43C)
         DialpadCallButtonStyle.LIQUID_GLASS -> Color(0xFF0A84FF)
         DialpadCallButtonStyle.NEON_BLUE -> Color(0xFF00E5FF)
@@ -63,6 +83,7 @@ fun DialpadCallButtonVisual(
     }
 
     val backgroundBrush = when (style) {
+        DialpadCallButtonStyle.DEVASHISH_PHOTO,
         DialpadCallButtonStyle.CLASSIC_PHONE -> Brush.verticalGradient(
             colors = listOf(Color(0xFF1AD14F), Color(0xFF0EA638))
         )
@@ -121,6 +142,7 @@ fun DialpadCallButtonVisual(
     }
 
     val borderBrush: Brush? = when (style) {
+        DialpadCallButtonStyle.DEVASHISH_PHOTO,
         DialpadCallButtonStyle.CLASSIC_PHONE -> null
         DialpadCallButtonStyle.LIQUID_GLASS -> Brush.linearGradient(
             colors = listOf(

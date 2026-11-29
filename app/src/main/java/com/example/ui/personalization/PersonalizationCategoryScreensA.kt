@@ -392,7 +392,11 @@ private fun CallButtonStyleSectionCard(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(
-                    text = "SELECTED PREVIEW",
+                    text = if (selectedStyle == DialpadCallButtonStyle.DEVASHISH_PHOTO) {
+                        "SELECTED PREVIEW · DEFAULT"
+                    } else {
+                        "SELECTED PREVIEW"
+                    },
                     color = accent,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
@@ -417,7 +421,10 @@ private fun CallButtonStyleSectionCard(
             DialpadCallButtonVisual(
                 style = selectedStyle,
                 config = config,
-                modifier = Modifier.size(width = 88.dp, height = 54.dp),
+                modifier = Modifier.size(
+                    width = 88.dp,
+                    height = if (selectedStyle == DialpadCallButtonStyle.DEVASHISH_PHOTO) 62.dp else 54.dp
+                ),
                 iconSize = 26.dp,
                 contentDescription = "Selected ${selectedStyle.label} preview"
             )
@@ -464,16 +471,45 @@ private fun CallButtonStyleSectionCard(
                                 .testTag("call_button_style_option_${style.name.lowercase()}"),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Box(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                            ) {
                                 DialpadCallButtonVisual(
                                     style = style,
                                     config = config,
                                     modifier = Modifier
                                         .align(Alignment.Center)
-                                        .size(width = 76.dp, height = 42.dp),
+                                        .size(
+                                            width = 76.dp,
+                                            height = if (style == DialpadCallButtonStyle.DEVASHISH_PHOTO) 46.dp else 42.dp
+                                        ),
                                     iconSize = 20.dp,
                                     contentDescription = null
                                 )
+                                if (style == DialpadCallButtonStyle.DEVASHISH_PHOTO) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(accent.copy(alpha = if (isDark) 0.28f else 0.14f))
+                                            .border(
+                                                width = 0.8.dp,
+                                                color = accent.copy(alpha = 0.45f),
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            .testTag("call_button_default_badge")
+                                    ) {
+                                        Text(
+                                            text = "Default",
+                                            color = if (isDark) Color(0xFF93D5FF) else accent,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                                 if (isSelected) {
                                     Box(
                                         modifier = Modifier
@@ -537,19 +573,19 @@ private fun CallButtonStyleSectionCard(
                     val currentApplied = PersonalizationManager.appliedConfig.value
                     val resetApplied = currentApplied.copy(
                         homeDialer = currentApplied.homeDialer.copy(
-                            callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE
+                            callButtonStyle = DialpadCallButtonStyle.DEVASHISH_PHOTO
                         )
                     )
                     PersonalizationManager.updateDraft {
-                        config.copy(
-                            homeDialer = config.homeDialer.copy(
-                                callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE
+                        it.copy(
+                            homeDialer = it.homeDialer.copy(
+                                callButtonStyle = DialpadCallButtonStyle.DEVASHISH_PHOTO
                             )
                         )
                     }
                     coroutineScope.launch {
                         PersonalizationManager.applyEverywhereAsync(context, resetApplied)
-                        onShowMessage("Call button reset to Classic Phone")
+                        onShowMessage("Call button reset to Devashish Photo")
                     }
                 },
                 modifier = Modifier
@@ -563,8 +599,13 @@ private fun CallButtonStyleSectionCard(
                 isPrimary = true,
                 onClick = {
                     val appliedLabel = selectedStyle.label
+                    val targetConfig = PersonalizationManager.draftConfig.value.copy(
+                        homeDialer = PersonalizationManager.draftConfig.value.homeDialer.copy(
+                            callButtonStyle = selectedStyle
+                        )
+                    )
                     coroutineScope.launch {
-                        PersonalizationManager.applyEverywhereAsync(context)
+                        PersonalizationManager.applyEverywhereAsync(context, targetConfig)
                         onShowMessage("Applied $appliedLabel call button")
                     }
                 },

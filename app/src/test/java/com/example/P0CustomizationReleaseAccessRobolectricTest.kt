@@ -245,7 +245,7 @@ class P0CustomizationReleaseAccessRobolectricTest {
 
     @Test
     fun allCallButtonStylesAreFreelyAccessiblePersistAcrossRestartsAndResetToClassicGreen() {
-        assertEquals(8, DialpadCallButtonStyle.entries.size)
+        assertEquals(9, DialpadCallButtonStyle.entries.size)
         assertFalse(CallButtonCustomizationPolicy.IS_REWARDED_ADS_SYSTEM_ACTIVE)
 
         // Every Call Button style must be unlocked in both Debug and Release builds
@@ -325,11 +325,11 @@ class P0CustomizationReleaseAccessRobolectricTest {
             .performScrollTo()
             .performClick()
         composeTestRule.waitUntil(3_000L) {
-            PersonalizationManager.appliedConfig.value.homeDialer.callButtonStyle == DialpadCallButtonStyle.CLASSIC_PHONE
+            PersonalizationManager.appliedConfig.value.homeDialer.callButtonStyle == DialpadCallButtonStyle.DEVASHISH_PHOTO
         }
         val resetReloaded = PersonalizationManager.reloadFromStorage(context)
-        assertEquals(DialpadCallButtonStyle.CLASSIC_PHONE, resetReloaded.homeDialer.callButtonStyle)
-        assertEquals(DialpadCallButtonStyle.CLASSIC_PHONE, PersonalizationConfig().homeDialer.callButtonStyle)
+        assertEquals(DialpadCallButtonStyle.DEVASHISH_PHOTO, resetReloaded.homeDialer.callButtonStyle)
+        assertEquals(DialpadCallButtonStyle.DEVASHISH_PHOTO, PersonalizationConfig().homeDialer.callButtonStyle)
     }
 
     @Test

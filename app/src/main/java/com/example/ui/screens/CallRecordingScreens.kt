@@ -30,11 +30,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,13 +44,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,7 +63,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
@@ -73,6 +78,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,23 +88,31 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.ContactItem
+import com.example.telecom.AutoCleanupPolicy
+import com.example.telecom.AutoRecordingRule
+import com.example.telecom.CallRecordingAudioFormat
 import com.example.telecom.CallRecordingManager
 import com.example.telecom.CallRecordingQuality
 import com.example.telecom.CallRecordingSessionState
 import com.example.telecom.CallRecordingStorageLocation
 import com.example.telecom.RecordingAvailabilityLevel
+import com.example.telecom.RecordingDiagnosticCode
 import com.example.telecom.SavedCallRecording
 import com.example.ui.theme.ColorOsGreen
 import com.example.ui.theme.ColorOsRed
 import com.example.ui.theme.ColorOsWhite
+import kotlinx.coroutines.launch
 
 /**
  * Full OPPO ColorOS 16 Call Recording Settings & Recording Library Screen.
@@ -112,13 +126,15 @@ import com.example.ui.theme.ColorOsWhite
 @Composable
 fun CallRecordingSettingsScreen(
     onBack: () -> Unit,
+    contacts: List<ContactItem> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
 
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
-        CallRecordingManager.initialize(context)
+        CallRecordingManager.initializeAsync(context)
     }
 
     DisposableEffect(Unit) {
@@ -130,12 +146,20 @@ fun CallRecordingSettingsScreen(
     val sessionState by CallRecordingManager.sessionState.collectAsState()
     var capabilityRefreshTick by remember { mutableIntStateOf(0) }
 
-    val capabilityReport = remember(
+    var capabilityReport by remember {
+        mutableStateOf(CallRecordingManager.inspectDeviceCapabilitiesFastSnapshot(context))
+    }
+
+    LaunchedEffect(
         sessionState.isFeatureEnabled,
         sessionState.selectedStorage,
+        sessionState.savedRecordings.size,
+        sessionState.totalStorageUsedBytes,
+        sessionState.lastDiagnosticCode,
+        sessionState.lastErrorOrRestrictionMessage,
         capabilityRefreshTick
     ) {
-        CallRecordingManager.inspectDeviceCapabilities(context)
+        capabilityReport = CallRecordingManager.inspectDeviceCapabilitiesAsync(context)
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -144,8 +168,12 @@ fun CallRecordingSettingsScreen(
         capabilityRefreshTick++
     }
 
+    var showFormatDialog by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
     var showStorageDialog by remember { mutableStateOf(false) }
+    var showCleanupDialog by remember { mutableStateOf(false) }
+    var showAutoContactsDialog by remember { mutableStateOf(false) }
+    var cleanupFeedbackMessage by remember { mutableStateOf<String?>(null) }
     var recordingToRename by remember { mutableStateOf<SavedCallRecording?>(null) }
     var recordingToDelete by remember { mutableStateOf<SavedCallRecording?>(null) }
 
@@ -155,10 +183,14 @@ fun CallRecordingSettingsScreen(
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     val dividerColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(pageBg)
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
             .testTag("call_recording_settings_screen")
@@ -192,7 +224,8 @@ fun CallRecordingSettingsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .weight(1f)
+                .testTag("call_recording_settings_list"),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -207,10 +240,10 @@ fun CallRecordingSettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                CallRecordingManager.setFeatureEnabled(
-                                    context,
-                                    !sessionState.isFeatureEnabled
-                                )
+                                val nextEnabled = !sessionState.isFeatureEnabled
+                                coroutineScope.launch {
+                                    CallRecordingManager.setFeatureEnabledAsync(context, nextEnabled)
+                                }
                             }
                             .padding(horizontal = 18.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -225,9 +258,9 @@ fun CallRecordingSettingsScreen(
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = if (sessionState.isFeatureEnabled) {
-                                    "ON · Manual in-call recording with participant consent disclosure"
+                                    "ON · Manual and automatic call recording via supported Android APIs"
                                 } else {
-                                    "OFF · In-call Record button will not start audio capture"
+                                    "OFF · Manual and automatic call recording are disabled"
                                 },
                                 color = textSecondary,
                                 fontSize = 12.5.sp,
@@ -238,7 +271,9 @@ fun CallRecordingSettingsScreen(
                         Switch(
                             checked = sessionState.isFeatureEnabled,
                             onCheckedChange = { enabled ->
-                                CallRecordingManager.setFeatureEnabled(context, enabled)
+                                coroutineScope.launch {
+                                    CallRecordingManager.setFeatureEnabledAsync(context, enabled)
+                                }
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = ColorOsWhite,
@@ -246,6 +281,232 @@ fun CallRecordingSettingsScreen(
                             ),
                             modifier = Modifier.testTag("call_recording_master_toggle")
                         )
+                    }
+                }
+            }
+
+            // Card 1B: Automatic Call Recording Rules
+            item(key = "card_auto_call_recording") {
+                Surface(
+                    color = cardBg,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("call_recording_auto_card")
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = sessionState.isFeatureEnabled) {
+                                    val nextAuto = !sessionState.autoRecordEnabled
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setAutoRecordEnabledAsync(context, nextAuto)
+                                    }
+                                }
+                                .padding(horizontal = 18.dp, vertical = 15.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Automatic recording prompt",
+                                    color = textPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = if (sessionState.autoRecordEnabled) {
+                                        "ON · ${sessionState.autoRecordRule.label} · Prompts for your confirmation when a call connects"
+                                    } else {
+                                        "OFF · Tap Record manually during active calls"
+                                    },
+                                    color = textSecondary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Switch(
+                                checked = sessionState.autoRecordEnabled,
+                                enabled = sessionState.isFeatureEnabled,
+                                onCheckedChange = { enabled ->
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setAutoRecordEnabledAsync(context, enabled)
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ColorOsWhite,
+                                    checkedTrackColor = ColorOsGreen
+                                ),
+                                modifier = Modifier.testTag("call_recording_auto_toggle")
+                            )
+                        }
+
+                        if (sessionState.autoRecordEnabled) {
+                            HorizontalDivider(
+                                color = dividerColor,
+                                thickness = 0.5.dp,
+                                modifier = Modifier.padding(horizontal = 18.dp)
+                            )
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                AutoRecordingRule.entries.forEach { rule ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(enabled = sessionState.isFeatureEnabled) {
+                                                coroutineScope.launch {
+                                                    CallRecordingManager.setAutoRecordRuleAsync(context, rule)
+                                                }
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                                            .testTag("auto_record_rule_${rule.id}"),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = sessionState.autoRecordRule == rule,
+                                            enabled = sessionState.isFeatureEnabled,
+                                            onClick = {
+                                                coroutineScope.launch {
+                                                    CallRecordingManager.setAutoRecordRuleAsync(context, rule)
+                                                }
+                                            },
+                                            colors = RadioButtonDefaults.colors(selectedColor = ColorOsGreen)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = rule.label,
+                                                color = textPrimary,
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = rule.description,
+                                                color = textSecondary,
+                                                fontSize = 12.sp,
+                                                lineHeight = 16.sp
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (sessionState.autoRecordRule == AutoRecordingRule.SELECTED_CONTACTS) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    HorizontalDivider(color = dividerColor, thickness = 0.5.dp)
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Selected contacts (${sessionState.autoRecordSelectedContacts.size})",
+                                            color = textPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        TextButton(
+                                            onClick = { showAutoContactsDialog = true },
+                                            modifier = Modifier.testTag("auto_record_manage_contacts_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Add,
+                                                contentDescription = "Add contact",
+                                                tint = ColorOsGreen,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Add contact",
+                                                color = ColorOsGreen,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+
+                                    if (sessionState.autoRecordSelectedContacts.isEmpty()) {
+                                        Text(
+                                            text = "No contacts selected yet. Add contacts or phone numbers to auto-record.",
+                                            color = textSecondary,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                        )
+                                    } else {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            sessionState.autoRecordSelectedContacts.forEach { contactRule ->
+                                                Surface(
+                                                    color = pageBg,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = contactRule.displayName,
+                                                                color = textPrimary,
+                                                                fontSize = 13.5.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            if (contactRule.phoneNumber != contactRule.displayName) {
+                                                                Text(
+                                                                    text = contactRule.phoneNumber,
+                                                                    color = textSecondary,
+                                                                    fontSize = 11.5.sp
+                                                                )
+                                                            }
+                                                        }
+                                                        IconButton(
+                                                            onClick = {
+                                                                coroutineScope.launch {
+                                                                    CallRecordingManager.removeAutoRecordContactAsync(
+                                                                        context,
+                                                                        contactRule.id
+                                                                    )
+                                                                }
+                                                            },
+                                                            modifier = Modifier
+                                                                .size(32.dp)
+                                                                .testTag("auto_record_remove_contact_${contactRule.id}")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Close,
+                                                                contentDescription = "Remove ${contactRule.displayName}",
+                                                                tint = textSecondary,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -329,6 +590,13 @@ fun CallRecordingSettingsScreen(
                             textSecondary = textSecondary
                         )
                         CapabilityCheckRow(
+                            label = "Phone State Permission (READ_PHONE_STATE)",
+                            value = if (capabilityReport.hasReadPhoneStatePermission) "Granted" else "Not granted",
+                            isOk = capabilityReport.hasReadPhoneStatePermission,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary
+                        )
+                        CapabilityCheckRow(
                             label = "Default Phone App Role (ROLE_DIALER)",
                             value = if (capabilityReport.isDefaultDialer) "Active" else "Not default (InCallService requires role)",
                             isOk = capabilityReport.isDefaultDialer,
@@ -336,16 +604,52 @@ fun CallRecordingSettingsScreen(
                             textSecondary = textSecondary
                         )
                         CapabilityCheckRow(
-                            label = "OEM Cellular Stream Privilege (CAPTURE_AUDIO_OUTPUT)",
+                            label = "Two-Way Line Capture (CAPTURE_AUDIO_OUTPUT)",
                             value = if (capabilityReport.hasCaptureAudioOutputPrivilege) {
                                 "Granted (System / OEM app)"
                             } else {
-                                "Restricted by Android 17 (Uses Acoustic / Mic path)"
+                                "Unavailable (Restricted by Android ${capabilityReport.androidRelease} · Mic fallback)"
                             },
                             isOk = capabilityReport.hasCaptureAudioOutputPrivilege,
                             textPrimary = textPrimary,
                             textSecondary = textSecondary
                         )
+                        CapabilityCheckRow(
+                            label = "Microphone AppOps / Privacy",
+                            value = if (capabilityReport.appOpsRecordAudioAllowed) {
+                                "Allowed (${capabilityReport.currentAudioModeLabel}${if (capabilityReport.isMicrophoneMuted) " · Mic Muted" else ""})"
+                            } else {
+                                "Blocked by Android AppOps / Privacy toggle"
+                            },
+                            isOk = capabilityReport.appOpsRecordAudioAllowed && !capabilityReport.isMicrophoneMuted,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary
+                        )
+                        if (capabilityReport.lastSessionDiagnosticCode != RecordingDiagnosticCode.READY) {
+                            CapabilityCheckRow(
+                                label = "Last Recording Diagnostic",
+                                value = capabilityReport.lastSessionDiagnosticCode.shortLabel,
+                                isOk = !capabilityReport.lastSessionDiagnosticCode.isFailure,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary
+                            )
+                        }
+
+                        if (capabilityReport.oemRestrictionSummary.isNotBlank()) {
+                            Surface(
+                                color = pageBg,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = capabilityReport.oemRestrictionSummary,
+                                    color = textSecondary,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
 
                         if (!capabilityReport.hasRecordAudioPermission) {
                             Spacer(modifier = Modifier.height(4.dp))
@@ -378,7 +682,7 @@ fun CallRecordingSettingsScreen(
                 }
             }
 
-            // Card 3: Silent Call Recording, Instant Start & Acoustic Routing Settings
+            // Card 3: Participant Notice, Required Consent Confirmation & Acoustic Routing
             item(key = "card_consent_and_routing") {
                 Surface(
                     color = cardBg,
@@ -386,32 +690,32 @@ fun CallRecordingSettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        // Row 1: Silent Call Recording (No beep or voice announcement)
+                        // Row 1: Audible recording announcement (Default ON for transparency)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(enabled = sessionState.isFeatureEnabled) {
-                                    CallRecordingManager.setAnnounceConsentEnabled(
-                                        context,
-                                        !sessionState.announceConsentEnabled
-                                    )
+                                    val nextAnnounce = !sessionState.announceConsentEnabled
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setAnnounceConsentEnabledAsync(context, nextAnnounce)
+                                    }
                                 }
                                 .padding(horizontal = 18.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Record calls silently",
+                                    text = "Audible recording announcement",
                                     color = textPrimary,
                                     fontSize = 15.5.sp,
                                     fontWeight = FontWeight.Normal
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = if (!sessionState.announceConsentEnabled) {
-                                        "ON · Records silently with no beep tone and no spoken voice announcement."
+                                    text = if (sessionState.announceConsentEnabled) {
+                                        "ON · Plays a clear audible notice before recording starts so participants know the call is recorded."
                                     } else {
-                                        "OFF · Plays an audible announcement before recording starts."
+                                        "OFF · You must verbally inform all call participants and obtain consent before recording."
                                     },
                                     color = textSecondary,
                                     fontSize = 12.sp,
@@ -420,19 +724,21 @@ fun CallRecordingSettingsScreen(
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Switch(
-                                checked = !sessionState.announceConsentEnabled,
+                                checked = sessionState.announceConsentEnabled,
                                 enabled = sessionState.isFeatureEnabled,
-                                onCheckedChange = { silentModeOn ->
-                                    CallRecordingManager.setAnnounceConsentEnabled(
-                                        context,
-                                        !silentModeOn
-                                    )
+                                onCheckedChange = { announceOn ->
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setAnnounceConsentEnabledAsync(
+                                            context,
+                                            announceOn
+                                        )
+                                    }
                                 },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = ColorOsWhite,
                                     checkedTrackColor = ColorOsGreen
                                 ),
-                                modifier = Modifier.testTag("call_recording_silent_mode_toggle")
+                                modifier = Modifier.testTag("call_recording_announce_consent_toggle")
                             )
                         }
 
@@ -442,47 +748,42 @@ fun CallRecordingSettingsScreen(
                             modifier = Modifier.padding(horizontal = 18.dp)
                         )
 
-                        // Row 2: Instant 1-tap silent recording (skip confirmation dialog)
+                        // Row 2: Pre-recording consent confirmation (Always ON — non-bypassable)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = sessionState.isFeatureEnabled) {
-                                    CallRecordingManager.setSilentInstantStartEnabled(
-                                        context,
-                                        !sessionState.silentInstantStartEnabled
-                                    )
-                                }
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                                .testTag("call_recording_consent_required_row"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Instant 1-tap recording",
+                                    text = "Pre-recording consent confirmation",
                                     color = textPrimary,
                                     fontSize = 15.5.sp,
                                     fontWeight = FontWeight.Normal
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Start recording immediately when tapping Record during a call without showing a confirmation dialog.",
+                                    text = "Always asks you to confirm before starting call recording and displays an active Recording indicator throughout.",
                                     color = textSecondary,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
-                            Switch(
-                                checked = sessionState.silentInstantStartEnabled,
-                                enabled = sessionState.isFeatureEnabled,
-                                onCheckedChange = {
-                                    CallRecordingManager.setSilentInstantStartEnabled(context, it)
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = ColorOsWhite,
-                                    checkedTrackColor = ColorOsGreen
-                                ),
-                                modifier = Modifier.testTag("call_recording_instant_start_toggle")
-                            )
+                            Surface(
+                                color = ColorOsGreen.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = "Always ON",
+                                    color = ColorOsGreen,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
                         }
 
                         HorizontalDivider(
@@ -496,10 +797,10 @@ fun CallRecordingSettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(enabled = sessionState.isFeatureEnabled) {
-                                    CallRecordingManager.setAutoSpeakerEnabled(
-                                        context,
-                                        !sessionState.autoSpeakerForAcousticCapture
-                                    )
+                                    val nextSpeaker = !sessionState.autoSpeakerForAcousticCapture
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setAutoSpeakerEnabledAsync(context, nextSpeaker)
+                                    }
                                 }
                                 .padding(horizontal = 18.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -513,7 +814,7 @@ fun CallRecordingSettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Keep OFF for silent earpiece/headset recording, or turn ON to route call audio to Speakerphone.",
+                                    text = "Keep OFF to use earpiece or headset audio, or turn ON to route call audio to Speakerphone for acoustic capture.",
                                     color = textSecondary,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp
@@ -523,8 +824,10 @@ fun CallRecordingSettingsScreen(
                             Switch(
                                 checked = sessionState.autoSpeakerForAcousticCapture,
                                 enabled = sessionState.isFeatureEnabled,
-                                onCheckedChange = {
-                                    CallRecordingManager.setAutoSpeakerEnabled(context, it)
+                                onCheckedChange = { speakerOn ->
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setAutoSpeakerEnabledAsync(context, speakerOn)
+                                    }
                                 },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = ColorOsWhite,
@@ -536,11 +839,9 @@ fun CallRecordingSettingsScreen(
                 }
             }
 
-            // Card 4: Audio Quality & Storage Location Settings
+            // Card 4: Audio Format, Quality, Storage & Automatic Cleanup Settings
             item(key = "card_quality_and_storage") {
-                val totalUsedBytes = remember(sessionState.savedRecordings) {
-                    sessionState.savedRecordings.sumOf { it.fileSizeBytes }
-                }
+                val totalUsedBytes = sessionState.totalStorageUsedBytes
                 Surface(
                     color = cardBg,
                     shape = RoundedCornerShape(20.dp),
@@ -551,13 +852,42 @@ fun CallRecordingSettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(enabled = sessionState.isFeatureEnabled) {
+                                    showFormatDialog = true
+                                }
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                                .testTag("call_recording_format_row")
+                        ) {
+                            Text(
+                                text = "Audio format",
+                                color = textPrimary,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Normal
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${sessionState.selectedAudioFormat.label} · ${sessionState.selectedAudioFormat.subtitle}",
+                                color = textSecondary,
+                                fontSize = 12.5.sp
+                            )
+                        }
+
+                        HorizontalDivider(
+                            color = dividerColor,
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(horizontal = 18.dp)
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = sessionState.isFeatureEnabled) {
                                     showQualityDialog = true
                                 }
                                 .padding(horizontal = 18.dp, vertical = 14.dp)
                                 .testTag("call_recording_quality_row")
                         ) {
                             Text(
-                                text = "Audio quality & format",
+                                text = "Audio quality & bitrate",
                                 color = textPrimary,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Normal
@@ -606,30 +936,162 @@ fun CallRecordingSettingsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+
+                        HorizontalDivider(
+                            color = dividerColor,
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(horizontal = 18.dp)
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = sessionState.isFeatureEnabled) {
+                                    showCleanupDialog = true
+                                }
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                                .testTag("call_recording_cleanup_row"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Automatic cleanup",
+                                    color = textPrimary,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Normal
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${sessionState.autoCleanupPolicy.label} · ${sessionState.autoCleanupPolicy.description}",
+                                    color = textSecondary,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 16.sp
+                                )
+                                if (!cleanupFeedbackMessage.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = cleanupFeedbackMessage.orEmpty(),
+                                        color = ColorOsGreen,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                            if (sessionState.autoCleanupPolicy != AutoCleanupPolicy.NEVER) {
+                                TextButton(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            val removed = CallRecordingManager.applyAutoCleanupAsync(context)
+                                            cleanupFeedbackMessage = if (removed > 0) {
+                                                "Cleaned up $removed recording(s)."
+                                            } else {
+                                                "No recordings matched cleanup policy."
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("call_recording_cleanup_run_now_btn")
+                                ) {
+                                    Text("Clean now", color = ColorOsGreen, fontSize = 12.5.sp)
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // Section Header: Recording Library
+            // Card 5: Storage Usage & Privacy Security Summary
+            item(key = "card_privacy_and_storage_summary") {
+                Surface(
+                    color = cardBg,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("call_recording_privacy_security_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = ColorOsGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Local Storage Usage & Privacy Protection",
+                                color = textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        CapabilityCheckRow(
+                            label = "Vault Storage Usage",
+                            value = "${capabilityReport.totalRecordingsCount} file(s) · ${CallRecordingManager.formatFileSize(capabilityReport.totalRecordingsSizeBytes)} used · ${CallRecordingManager.formatFileSize(capabilityReport.freeStorageBytes)} free",
+                            isOk = true,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary
+                        )
+                        Text(
+                            text = "• Local-only storage in sandboxed internal app storage (files/CallRecordings) with owner-only file permissions and .nomedia protection.\n• Excluded from Android cloud auto-backup and device transfer. Recordings are never uploaded automatically.\n• Transparent consent & active indicator: HET Dialer always asks for confirmation before recording and shows a visible Recording indicator. Always follow local call-recording and participant-consent laws.\n• Device & Android limits: Call recording availability varies by Android version and device manufacturer. If the OS restricts or silences call audio, HET Dialer reports it honestly and discards silent files.",
+                            color = textSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
+            }
+
+            // Section Header: Recording Vault
             item(key = "header_recording_library") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .testTag("call_recording_vault_section"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Recording Library (${sessionState.savedRecordings.size})",
+                        text = "Recording Vault (${sessionState.savedRecordings.size})",
                         color = textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Verified .m4a audio only",
+                        text = "Verified local audio only",
                         color = textSecondary,
                         fontSize = 12.sp
                     )
+                }
+            }
+
+            val activeDiagnosticBanner = sessionState.lastErrorOrRestrictionMessage
+                ?: sessionState.playbackWarningMessage
+            if (!activeDiagnosticBanner.isNullOrBlank()) {
+                item(key = "vault_diagnostic_banner") {
+                    Surface(
+                        color = Color(0xFFFFF7ED),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .testTag("call_recording_diagnostic_banner")
+                    ) {
+                        Text(
+                            text = activeDiagnosticBanner,
+                            color = Color(0xFF92400E),
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        )
+                    }
                 }
             }
 
@@ -699,6 +1161,68 @@ fun CallRecordingSettingsScreen(
         }
     }
 
+    // Audio Format Picker Dialog
+    if (showFormatDialog) {
+        AlertDialog(
+            onDismissRequest = { showFormatDialog = false },
+            containerColor = cardBg,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("Select audio format", color = textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CallRecordingAudioFormat.entries.forEach { format ->
+                        val supported = format.isSupported()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = supported) {
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setAudioFormatAsync(context, format)
+                                    }
+                                    showFormatDialog = false
+                                }
+                                .padding(vertical = 8.dp, horizontal = 6.dp)
+                                .testTag("call_recording_format_option_${format.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = sessionState.selectedAudioFormat == format,
+                                enabled = supported,
+                                onClick = {
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setAudioFormatAsync(context, format)
+                                    }
+                                    showFormatDialog = false
+                                },
+                                colors = RadioButtonDefaults.colors(selectedColor = ColorOsGreen)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = format.label,
+                                    color = if (supported) textPrimary else textSecondary.copy(alpha = 0.6f),
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = if (supported) format.subtitle else "Requires Android ${format.minApiLevel}+",
+                                    color = textSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFormatDialog = false }) {
+                    Text("Close", color = ColorOsGreen)
+                }
+            }
+        )
+    }
+
     // Audio Quality Picker Dialog
     if (showQualityDialog) {
         AlertDialog(
@@ -714,7 +1238,9 @@ fun CallRecordingSettingsScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
-                                    CallRecordingManager.setRecordingQuality(context, option)
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setRecordingQualityAsync(context, option)
+                                    }
                                     showQualityDialog = false
                                 }
                                 .padding(vertical = 8.dp, horizontal = 6.dp),
@@ -723,7 +1249,9 @@ fun CallRecordingSettingsScreen(
                             RadioButton(
                                 selected = sessionState.selectedQuality == option,
                                 onClick = {
-                                    CallRecordingManager.setRecordingQuality(context, option)
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setRecordingQualityAsync(context, option)
+                                    }
                                     showQualityDialog = false
                                 },
                                 colors = RadioButtonDefaults.colors(selectedColor = ColorOsGreen)
@@ -760,7 +1288,9 @@ fun CallRecordingSettingsScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
-                                    CallRecordingManager.setStorageLocation(context, loc)
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setStorageLocationAsync(context, loc)
+                                    }
                                     showStorageDialog = false
                                 }
                                 .padding(vertical = 8.dp, horizontal = 6.dp),
@@ -769,7 +1299,9 @@ fun CallRecordingSettingsScreen(
                             RadioButton(
                                 selected = sessionState.selectedStorage == loc,
                                 onClick = {
-                                    CallRecordingManager.setStorageLocation(context, loc)
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setStorageLocationAsync(context, loc)
+                                    }
                                     showStorageDialog = false
                                 },
                                 colors = RadioButtonDefaults.colors(selectedColor = ColorOsGreen)
@@ -791,40 +1323,250 @@ fun CallRecordingSettingsScreen(
         )
     }
 
+    // Automatic Cleanup Policy Picker Dialog
+    if (showCleanupDialog) {
+        AlertDialog(
+            onDismissRequest = { showCleanupDialog = false },
+            containerColor = cardBg,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("Automatic cleanup", color = textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AutoCleanupPolicy.entries.forEach { policy ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setAutoCleanupPolicyAsync(context, policy)
+                                    }
+                                    cleanupFeedbackMessage = null
+                                    showCleanupDialog = false
+                                }
+                                .padding(vertical = 8.dp, horizontal = 6.dp)
+                                .testTag("call_recording_cleanup_option_${policy.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = sessionState.autoCleanupPolicy == policy,
+                                onClick = {
+                                    coroutineScope.launch {
+                                        CallRecordingManager.setAutoCleanupPolicyAsync(context, policy)
+                                    }
+                                    cleanupFeedbackMessage = null
+                                    showCleanupDialog = false
+                                },
+                                colors = RadioButtonDefaults.colors(selectedColor = ColorOsGreen)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(policy.label, color = textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                                Text(policy.description, color = textSecondary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCleanupDialog = false }) {
+                    Text("Close", color = ColorOsGreen)
+                }
+            }
+        )
+    }
+
+    // Selected Contacts Picker Dialog for Auto Call Recording
+    if (showAutoContactsDialog) {
+        var searchQuery by remember { mutableStateOf("") }
+        var manualName by remember { mutableStateOf("") }
+        var manualNumber by remember { mutableStateOf("") }
+        val filteredContacts = remember(contacts, searchQuery) {
+            val q = searchQuery.trim().lowercase()
+            contacts.filter { contact ->
+                val primary = contact.primaryPhone.orEmpty()
+                primary.isNotBlank() && (
+                    q.isEmpty() ||
+                        contact.displayName.lowercase().contains(q) ||
+                        primary.lowercase().contains(q)
+                    )
+            }.take(20)
+        }
+        RecordingModalDialogOverlay(
+            title = "Add contact for auto recording",
+            cardBg = cardBg,
+            textPrimary = textPrimary,
+            onDismiss = { showAutoContactsDialog = false },
+            dialogTestTag = "auto_record_contacts_dialog",
+            actions = {
+                TextButton(onClick = { showAutoContactsDialog = false }) {
+                    Text("Done", color = ColorOsGreen, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (contacts.isNotEmpty()) {
+                    RecordingDialogTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = "Search contacts",
+                        placeholder = "Name or phone number",
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        fieldBg = pageBg,
+                        borderColor = dividerColor
+                    )
+                    filteredContacts.forEach { contact ->
+                        val phone = contact.primaryPhone.orEmpty()
+                        val alreadyAdded = sessionState.autoRecordSelectedContacts.any {
+                            it.normalizedDigits == CallRecordingManager.normalizePhoneDigits(phone)
+                        }
+                        Surface(
+                            color = pageBg,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !alreadyAdded) {
+                                    coroutineScope.launch {
+                                        CallRecordingManager.addAutoRecordContactAsync(
+                                            context = context,
+                                            displayName = contact.displayName,
+                                            phoneNumber = phone
+                                        )
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = contact.displayName,
+                                        color = textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = phone,
+                                        color = textSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                Text(
+                                    text = if (alreadyAdded) "Added" else "Add",
+                                    color = if (alreadyAdded) textSecondary else ColorOsGreen,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = dividerColor, thickness = 0.5.dp)
+                }
+
+                Text(
+                    text = "Or add a phone number manually",
+                    color = textSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                RecordingDialogTextField(
+                    value = manualName,
+                    onValueChange = { manualName = it },
+                    label = "Contact name (optional)",
+                    placeholder = "e.g. Office Line",
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    fieldBg = pageBg,
+                    borderColor = dividerColor,
+                    inputTestTag = "auto_record_manual_name_input"
+                )
+                RecordingDialogTextField(
+                    value = manualNumber,
+                    onValueChange = { manualNumber = it },
+                    label = "Phone number",
+                    placeholder = "e.g. +1 555-0199",
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    fieldBg = pageBg,
+                    borderColor = dividerColor,
+                    inputTestTag = "auto_record_manual_number_input"
+                )
+                Button(
+                    onClick = {
+                        val nameToAdd = manualName
+                        val numberToAdd = manualNumber
+                        coroutineScope.launch {
+                            if (CallRecordingManager.addAutoRecordContactAsync(context, nameToAdd, numberToAdd)) {
+                                manualName = ""
+                                manualNumber = ""
+                            }
+                        }
+                    },
+                    enabled = CallRecordingManager.normalizePhoneDigits(manualNumber).length >= 3,
+                    colors = ButtonDefaults.buttonColors(containerColor = ColorOsGreen),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auto_record_manual_add_btn")
+                ) {
+                    Text("Add number", color = ColorOsWhite, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
     // Rename Recording Dialog
     val targetRename = recordingToRename
     if (targetRename != null) {
         var renameDraft by remember(targetRename) { mutableStateOf(targetRename.title) }
-        AlertDialog(
-            onDismissRequest = { recordingToRename = null },
-            containerColor = cardBg,
-            shape = RoundedCornerShape(22.dp),
-            title = { Text("Rename recording", color = textPrimary) },
-            text = {
-                OutlinedTextField(
-                    value = renameDraft,
-                    onValueChange = { renameDraft = it },
-                    label = { Text("Recording title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        CallRecordingManager.renameRecording(context, targetRename.id, renameDraft)
-                        recordingToRename = null
-                    }
-                ) {
-                    Text("Save", color = ColorOsGreen, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
+        RecordingModalDialogOverlay(
+            title = "Rename recording",
+            cardBg = cardBg,
+            textPrimary = textPrimary,
+            onDismiss = { recordingToRename = null },
+            dialogTestTag = "recording_rename_dialog",
+            actions = {
                 TextButton(onClick = { recordingToRename = null }) {
                     Text("Cancel", color = textSecondary)
                 }
+                TextButton(
+                    onClick = {
+                        val idToRename = targetRename.id
+                        val updatedTitle = renameDraft
+                        recordingToRename = null
+                        coroutineScope.launch {
+                            CallRecordingManager.renameRecordingAsync(context, idToRename, updatedTitle)
+                        }
+                    },
+                    modifier = Modifier.testTag("recording_rename_save_btn")
+                ) {
+                    Text("Save", color = ColorOsGreen, fontWeight = FontWeight.SemiBold)
+                }
             }
-        )
+        ) {
+            RecordingDialogTextField(
+                value = renameDraft,
+                onValueChange = { renameDraft = it },
+                label = "Recording title",
+                placeholder = "Enter recording name",
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                fieldBg = pageBg,
+                borderColor = dividerColor,
+                inputTestTag = "recording_rename_input"
+            )
+        }
     }
 
     // Delete Recording Confirmation Dialog
@@ -845,19 +1587,142 @@ fun CallRecordingSettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        CallRecordingManager.deleteRecording(context, targetDelete.id)
+                        val idToDelete = targetDelete.id
                         recordingToDelete = null
-                    }
+                        coroutineScope.launch {
+                            CallRecordingManager.deleteRecordingAsync(context, idToDelete)
+                        }
+                    },
+                    modifier = Modifier.testTag("recording_delete_confirm_btn")
                 ) {
                     Text("Delete", color = ColorOsRed, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { recordingToDelete = null }) {
+                TextButton(
+                    onClick = { recordingToDelete = null },
+                    modifier = Modifier.testTag("recording_delete_cancel_btn")
+                ) {
                     Text("Cancel", color = textSecondary)
                 }
             }
         )
+    }
+    }
+}
+
+@Composable
+private fun RecordingModalDialogOverlay(
+    title: String,
+    cardBg: Color,
+    textPrimary: Color,
+    onDismiss: () -> Unit,
+    dialogTestTag: String? = null,
+    actions: @Composable () -> Unit,
+    content: @Composable () -> Unit
+) {
+    BackHandler { onDismiss() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.52f))
+            .clickable(onClick = onDismiss)
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = cardBg,
+            shape = RoundedCornerShape(22.dp),
+            tonalElevation = 6.dp,
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(min = 280.dp, max = 520.dp)
+                .clickable(enabled = false, onClick = {})
+                .then(if (dialogTestTag != null) Modifier.testTag(dialogTestTag) else Modifier)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = title,
+                    color = textPrimary,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                content()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    actions()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecordingDialogTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    placeholder: String,
+    textPrimary: Color,
+    textSecondary: Color,
+    fieldBg: Color,
+    borderColor: Color,
+    inputTestTag: String? = null
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = label,
+            color = textSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Surface(
+            color = fieldBg,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = textSecondary.copy(alpha = 0.65f),
+                        fontSize = 14.sp
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = textPrimary,
+                        fontSize = 14.5.sp
+                    ),
+                    cursorBrush = SolidColor(ColorOsGreen),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (inputTestTag != null) Modifier.testTag(inputTestTag) else Modifier)
+                )
+            }
+        }
     }
 }
 
@@ -949,10 +1814,15 @@ private fun SavedRecordingItemCard(
                     )
                 }
 
-                // Play / Pause Circular Button
+                // Play / Pause / Resume Circular Button
+                val playButtonActionLabel = when {
+                    isPlayingThis -> "Pause"
+                    isSelectedForPlayback -> "Resume"
+                    else -> "Play"
+                }
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(ColorOsGreen)
                         .clickable { onTogglePlay() }
@@ -961,14 +1831,14 @@ private fun SavedRecordingItemCard(
                 ) {
                     Icon(
                         imageVector = if (isPlayingThis) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (isPlayingThis) "Pause" else "Play",
+                        contentDescription = playButtonActionLabel,
                         tint = ColorOsWhite,
                         modifier = Modifier.size(24.dp)
                     )
                 }
             }
 
-            // Playback Progress Bar when active
+            // Playback Progress Bar when active or paused
             if (isSelectedForPlayback) {
                 val progress = (playbackPositionMs.toFloat() / playbackDurationMs.coerceAtLeast(1).toFloat())
                     .coerceIn(0f, 1f)
@@ -985,19 +1855,29 @@ private fun SavedRecordingItemCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${CallRecordingManager.formatDurationShort((playbackPositionMs / 1000).toLong())} / ${CallRecordingManager.formatDurationShort(recording.durationSeconds)}",
+                            text = "${if (isPlayingThis) "Playing" else "Paused"} · ${CallRecordingManager.formatDurationShort((playbackPositionMs / 1000).toLong())} / ${CallRecordingManager.formatDurationShort(recording.durationSeconds)}",
                             color = textSecondary,
                             fontSize = 11.5.sp
                         )
-                        TextButton(onClick = onStopPlay) {
-                            Icon(
-                                imageVector = Icons.Filled.Stop,
-                                contentDescription = "Stop playback",
-                                tint = ColorOsRed,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Stop", color = ColorOsRed, fontSize = 12.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = onTogglePlay) {
+                                Text(
+                                    text = if (isPlayingThis) "Pause" else "Resume",
+                                    color = ColorOsGreen,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            TextButton(onClick = onStopPlay) {
+                                Icon(
+                                    imageVector = Icons.Filled.Stop,
+                                    contentDescription = "Stop playback",
+                                    tint = ColorOsRed,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Stop", color = ColorOsRed, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -1118,7 +1998,7 @@ fun CallRecordingConsentDialog(
                         )
                         if (!hasCapturePrivilege) {
                             Text(
-                                text = "• Android Audio Privacy Policy: Direct cellular line capture requires OEM system privilege (CAPTURE_AUDIO_OUTPUT). Recording uses standard MediaRecorder (${if (autoSpeakerEnabled) "with Speakerphone enabled for acoustic pickup" else "via microphone"}) and stops automatically when the call ends.",
+                                text = "• Android & Device Limitations: Direct cellular line capture requires OEM system privilege (CAPTURE_AUDIO_OUTPUT). Recording is not guaranteed on every Android phone; HET Dialer uses standard MediaRecorder (${if (autoSpeakerEnabled) "with Speakerphone enabled for acoustic pickup" else "via microphone"}), displays a visible active indicator, reports OS silencing honestly, and stops automatically when the call ends.",
                                 color = Color(0xFFC9C0DE),
                                 fontSize = 12.sp,
                                 lineHeight = 16.5.sp
@@ -1256,7 +2136,7 @@ fun TopCallRecordingStatusBadge(
                         letterSpacing = 0.2.sp
                     )
 
-                    if (!isAnnouncingConsent && elapsedSeconds > 0L) {
+                    if (!isAnnouncingConsent) {
                         Text(
                             text = "· ${CallRecordingManager.formatDurationShort(elapsedSeconds)}",
                             color = Color(0xFFE6C8D0),
@@ -1373,12 +2253,29 @@ fun LiveCallRecordingBanner(
                                 fontWeight = FontWeight.Bold
                             )
                             Surface(
-                                color = ColorOsGreen.copy(alpha = 0.22f),
-                                shape = RoundedCornerShape(8.dp)
+                                color = if (recordingState.isCaptureSilencedByOs) {
+                                    Color(0xFFF59E0B).copy(alpha = 0.28f)
+                                } else {
+                                    ColorOsGreen.copy(alpha = 0.22f)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = if (recordingState.isCaptureSilencedByOs) {
+                                    Modifier.testTag("live_call_recording_silenced_badge")
+                                } else {
+                                    Modifier
+                                }
                             ) {
                                 Text(
-                                    text = "Internal Vault",
-                                    color = Color(0xFF98F5B1),
+                                    text = if (recordingState.isCaptureSilencedByOs) {
+                                        "Silenced by OS"
+                                    } else {
+                                        "Internal Vault"
+                                    },
+                                    color = if (recordingState.isCaptureSilencedByOs) {
+                                        Color(0xFFFDE68A)
+                                    } else {
+                                        Color(0xFF98F5B1)
+                                    },
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1463,14 +2360,17 @@ fun LiveCallRecordingBanner(
 fun InCallLocalRecordingsVaultContent(
     recordingState: CallRecordingSessionState,
     onToggleAnnounceConsent: (Boolean) -> Unit,
-    onToggleSilentInstantStart: (Boolean) -> Unit,
     onTogglePlayRecording: (SavedCallRecording) -> Unit,
     onStopPlayback: () -> Unit,
+    onRenameRecording: ((SavedCallRecording, String) -> Unit)? = null,
     onShareRecording: (SavedCallRecording) -> Unit,
     onDeleteRecording: (SavedCallRecording) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var vaultRecordingToRename by remember { mutableStateOf<SavedCallRecording?>(null) }
+    var vaultRecordingToDelete by remember { mutableStateOf<SavedCallRecording?>(null) }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1523,7 +2423,7 @@ fun InCallLocalRecordingsVaultContent(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "• Files are saved exclusively in this app's private internal directory (files/CallRecordings) with owner-only file permissions.\n• Excluded from cloud auto-backup and external media scanning (.nomedia).\n• Recording requires explicit user action, RECORD_AUDIO permission, and stops automatically when the call ends.",
+                    text = "• Files are saved exclusively in this app's private internal directory (files/CallRecordings) with owner-only file permissions.\n• Excluded from cloud auto-backup and external media scanning (.nomedia). Never uploaded automatically.\n• Recording uses supported Android APIs, requires RECORD_AUDIO permission, and stops automatically when the call ends.",
                     color = Color(0xFFD8D0E8),
                     fontSize = 12.sp,
                     lineHeight = 17.sp
@@ -1538,13 +2438,13 @@ fun InCallLocalRecordingsVaultContent(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Play audible consent announcement",
+                            text = "Audible recording announcement",
                             color = ColorOsWhite,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "Announces \"This call is now being recorded\" before capture",
+                            text = "Plays an audible notice so participants know the call is being recorded",
                             color = Color(0xFFC2BBD1),
                             fontSize = 11.5.sp
                         )
@@ -1561,34 +2461,37 @@ fun InCallLocalRecordingsVaultContent(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("in_call_vault_consent_required_row"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Require pre-recording confirmation dialog",
+                            text = "Pre-recording confirmation dialog",
                             color = ColorOsWhite,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "Show privacy notice dialog before starting recording",
+                            text = "Always required before call recording starts",
                             color = Color(0xFFC2BBD1),
                             fontSize = 11.5.sp
                         )
                     }
-                    Switch(
-                        checked = !recordingState.silentInstantStartEnabled,
-                        onCheckedChange = { requireDialog ->
-                            onToggleSilentInstantStart(!requireDialog)
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = ColorOsWhite,
-                            checkedTrackColor = ColorOsGreen
-                        ),
-                        modifier = Modifier.testTag("in_call_vault_confirm_dialog_toggle")
-                    )
+                    Surface(
+                        color = ColorOsGreen.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "Always ON",
+                            color = Color(0xFF98F5B1),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1616,8 +2519,9 @@ fun InCallLocalRecordingsVaultContent(
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                recordingState.savedRecordings.take(5).forEach { rec ->
-                    val isPlaying = recordingState.playingRecordingId == rec.id && recordingState.isPlaybackPlaying
+                recordingState.savedRecordings.forEach { rec ->
+                    val isSelected = recordingState.playingRecordingId == rec.id
+                    val isPlaying = isSelected && recordingState.isPlaybackPlaying
                     Surface(
                         color = Color.White.copy(alpha = 0.08f),
                         shape = RoundedCornerShape(14.dp),
@@ -1625,58 +2529,111 @@ fun InCallLocalRecordingsVaultContent(
                             .fillMaxWidth()
                             .testTag("in_call_vault_recording_${rec.id}")
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = rec.title,
-                                    color = ColorOsWhite,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${CallRecordingManager.formatDurationShort(rec.durationSeconds)} · ${CallRecordingManager.formatFileSize(rec.fileSizeBytes)} · Internal Vault",
-                                    color = Color(0xFF98F5B1),
-                                    fontSize = 11.5.sp
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = rec.title,
+                                        color = ColorOsWhite,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (rec.phoneNumber.isNotBlank() && rec.phoneNumber != rec.title) {
+                                        Text(
+                                            text = rec.phoneNumber,
+                                            color = Color(0xFFD0CADC),
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                    Text(
+                                        text = "${CallRecordingManager.formatTimestamp(rec.timestampMillis)} · ${CallRecordingManager.formatDurationShort(rec.durationSeconds)} · ${CallRecordingManager.formatFileSize(rec.fileSizeBytes)}",
+                                        color = Color(0xFF98F5B1),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    IconButton(
+                                        onClick = { onTogglePlayRecording(rec) },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .testTag("in_call_vault_play_${rec.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                            contentDescription = when {
+                                                isPlaying -> "Pause"
+                                                isSelected -> "Resume"
+                                                else -> "Play"
+                                            },
+                                            tint = ColorOsGreen
+                                        )
+                                    }
+                                    if (onRenameRecording != null) {
+                                        IconButton(
+                                            onClick = { vaultRecordingToRename = rec },
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .testTag("in_call_vault_rename_${rec.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Edit,
+                                                contentDescription = "Rename",
+                                                tint = Color(0xFFD0CADC)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { onShareRecording(rec) },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .testTag("in_call_vault_share_${rec.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Share,
+                                            contentDescription = "Share",
+                                            tint = ColorOsWhite
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { vaultRecordingToDelete = rec },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .testTag("in_call_vault_delete_${rec.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = "Delete",
+                                            tint = ColorOsRed
+                                        )
+                                    }
+                                }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                IconButton(
-                                    onClick = { onTogglePlayRecording(rec) },
-                                    modifier = Modifier.size(36.dp)
+
+                            if (isSelected) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                        contentDescription = if (isPlaying) "Pause" else "Play",
-                                        tint = ColorOsGreen
+                                    Text(
+                                        text = if (isPlaying) "Playing..." else "Paused",
+                                        color = Color(0xFF98F5B1),
+                                        fontSize = 11.sp
                                     )
-                                }
-                                IconButton(
-                                    onClick = { onShareRecording(rec) },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Share,
-                                        contentDescription = "Share",
-                                        tint = ColorOsWhite
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onDeleteRecording(rec) },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Delete,
-                                        contentDescription = "Delete",
-                                        tint = ColorOsRed
-                                    )
+                                    TextButton(onClick = onStopPlayback) {
+                                        Text("Stop", color = ColorOsRed, fontSize = 11.5.sp)
+                                    }
                                 }
                             }
                         }
@@ -1686,6 +2643,76 @@ fun InCallLocalRecordingsVaultContent(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+    }
+
+    val renameTarget = vaultRecordingToRename
+    if (renameTarget != null && onRenameRecording != null) {
+        var draft by remember(renameTarget) { mutableStateOf(renameTarget.title) }
+        AlertDialog(
+            onDismissRequest = { vaultRecordingToRename = null },
+            containerColor = Color(0xFF1F1736),
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("Rename recording", color = ColorOsWhite) },
+            text = {
+                RecordingDialogTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = "Recording title",
+                    placeholder = "Enter recording name",
+                    textPrimary = ColorOsWhite,
+                    textSecondary = Color(0xFFD0CADC),
+                    fieldBg = Color(0xFF2B2145),
+                    borderColor = Color(0xFF473A6B),
+                    inputTestTag = "in_call_recording_rename_input"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameRecording(renameTarget, draft)
+                        vaultRecordingToRename = null
+                    }
+                ) {
+                    Text("Save", color = ColorOsGreen, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vaultRecordingToRename = null }) {
+                    Text("Cancel", color = Color(0xFFD0CADC))
+                }
+            }
+        )
+    }
+
+    val deleteTarget = vaultRecordingToDelete
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { vaultRecordingToDelete = null },
+            containerColor = Color(0xFF1F1736),
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("Delete recording?", color = ColorOsWhite) },
+            text = {
+                Text(
+                    text = "Permanently delete \"${deleteTarget.title}\" from device storage?",
+                    color = Color(0xFFD8D0E8)
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteRecording(deleteTarget)
+                        vaultRecordingToDelete = null
+                    }
+                ) {
+                    Text("Delete", color = ColorOsRed, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vaultRecordingToDelete = null }) {
+                    Text("Cancel", color = Color(0xFFD0CADC))
+                }
+            }
+        )
     }
 }
 

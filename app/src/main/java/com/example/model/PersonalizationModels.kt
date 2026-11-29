@@ -117,6 +117,95 @@ enum class DialpadButtonVisualStyle(val label: String) {
     }
 }
 
+/**
+ * Visual appearance presets for the central dial pad Call button.
+ */
+enum class DialpadCallButtonStyle(
+    val label: String,
+    val subtitle: String,
+    val isPremiumTierInRelease: Boolean
+) {
+    CLASSIC_PHONE(
+        label = "Classic Phone",
+        subtitle = "Clean standard telephone handset",
+        isPremiumTierInRelease = false
+    ),
+    LIQUID_GLASS(
+        label = "Liquid Glass",
+        subtitle = "Translucent glass & specular rim",
+        isPremiumTierInRelease = false
+    ),
+    NEON_BLUE(
+        label = "Neon Blue",
+        subtitle = "Electric glowing sapphire aura",
+        isPremiumTierInRelease = false
+    ),
+    PREMIUM_3D(
+        label = "Premium 3D",
+        subtitle = "Dimensional gloss & sculpted depth",
+        isPremiumTierInRelease = false
+    ),
+    MINIMAL_OUTLINE(
+        label = "Minimal Outline",
+        subtitle = "Refined luminous contour line",
+        isPremiumTierInRelease = false
+    ),
+    GRADIENT_GLOW(
+        label = "Gradient Glow",
+        subtitle = "Vibrant aqua-emerald gradient halo",
+        isPremiumTierInRelease = false
+    ),
+    MIDNIGHT_SAPPHIRE(
+        label = "Midnight Sapphire",
+        subtitle = "Deep royal slate & blue sheen",
+        isPremiumTierInRelease = false
+    ),
+    AURORA_GLASS(
+        label = "Aurora Glass",
+        subtitle = "Multi-hue frosted glass spectrum",
+        isPremiumTierInRelease = false
+    );
+
+    companion object {
+        fun fromName(value: String?): DialpadCallButtonStyle =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: CLASSIC_PHONE
+    }
+}
+
+/**
+ * Entitlement policy for Call Button customization styles.
+ * - Until a real, verified Rewarded Ads system is implemented in a future release,
+ *   [IS_REWARDED_ADS_SYSTEM_ACTIVE] remains `false` and all Call Button styles are freely
+ *   available in both Debug and Release builds.
+ * - Development/debug builds retain Developer Ad-Free Mode based on [com.example.BuildConfig.DEBUG].
+ */
+object CallButtonCustomizationPolicy {
+    const val IS_REWARDED_ADS_SYSTEM_ACTIVE: Boolean = false
+
+    fun isAdFreeDeveloperMode(isDebugBuild: Boolean = com.example.BuildConfig.DEBUG): Boolean =
+        isDebugBuild
+
+    fun isStyleUnlocked(
+        style: DialpadCallButtonStyle,
+        unlockedReleaseIds: Set<String> = emptySet(),
+        isDebugBuild: Boolean = com.example.BuildConfig.DEBUG
+    ): Boolean {
+        if (isAdFreeDeveloperMode(isDebugBuild)) return true
+        if (!IS_REWARDED_ADS_SYSTEM_ACTIVE) return true
+        return !style.isPremiumTierInRelease || unlockedReleaseIds.contains(style.name)
+    }
+
+    fun shouldOfferRewardedAdForStyle(
+        style: DialpadCallButtonStyle,
+        unlockedReleaseIds: Set<String> = emptySet(),
+        isDebugBuild: Boolean = com.example.BuildConfig.DEBUG
+    ): Boolean {
+        if (isAdFreeDeveloperMode(isDebugBuild)) return false
+        if (!IS_REWARDED_ADS_SYSTEM_ACTIVE) return false
+        return style.isPremiumTierInRelease && !unlockedReleaseIds.contains(style.name)
+    }
+}
+
 enum class ButtonSizeScale(val label: String, val multiplier: Float) {
     COMPACT("Compact", 0.88f),
     STANDARD("Standard", 1.0f),
@@ -222,7 +311,7 @@ enum class StudioFontFamily(val label: String, val previewTagline: String) {
 }
 
 enum class AnimationMotionStyle(val label: String, val description: String) {
-    FLUID_SPRING("Fluid Spring", "Bouncy Apple-like spring physics"),
+    FLUID_SPRING("Fluid Spring", "Bouncy fluid spring physics"),
     CRISP_EASE("Crisp Ease", "Snappy decelerated transitions"),
     GENTLE_FLOAT("Gentle Float", "Silky smooth ambient motion"),
     REDUCED_MINIMAL("Minimal Motion", "Subtle, low-motion accessibility");
@@ -239,7 +328,8 @@ data class HomeDialerConfig(
     val dialpadButtonShape: ButtonShapeStyle = ButtonShapeStyle.CIRCLE,
     val dialpadButtonStyle: DialpadButtonVisualStyle = DialpadButtonVisualStyle.CLEAN_SOLID,
     val dialpadButtonSize: ButtonSizeScale = ButtonSizeScale.STANDARD,
-    val dialpadGlassSheet: Boolean = false
+    val dialpadGlassSheet: Boolean = false,
+    val callButtonStyle: DialpadCallButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE
 )
 
 data class ContactsAppearanceConfig(
@@ -379,6 +469,7 @@ data class PersonalizationConfig(
                 put("dialpadButtonStyle", s.homeDialer.dialpadButtonStyle.name)
                 put("dialpadButtonSize", s.homeDialer.dialpadButtonSize.name)
                 put("dialpadGlassSheet", s.homeDialer.dialpadGlassSheet)
+                put("callButtonStyle", s.homeDialer.callButtonStyle.name)
             })
 
             put("contacts", JSONObject().apply {
@@ -479,7 +570,8 @@ data class PersonalizationConfig(
                     dialpadButtonShape = ButtonShapeStyle.fromName(hd?.optString("dialpadButtonShape")),
                     dialpadButtonStyle = DialpadButtonVisualStyle.fromName(hd?.optString("dialpadButtonStyle")),
                     dialpadButtonSize = ButtonSizeScale.fromName(hd?.optString("dialpadButtonSize")),
-                    dialpadGlassSheet = hd?.optBoolean("dialpadGlassSheet", false) ?: false
+                    dialpadGlassSheet = hd?.optBoolean("dialpadGlassSheet", false) ?: false,
+                    callButtonStyle = DialpadCallButtonStyle.fromName(hd?.optString("callButtonStyle"))
                 ),
                 contacts = ContactsAppearanceConfig(
                     avatarShape = ButtonShapeStyle.fromName(ct?.optString("avatarShape")),

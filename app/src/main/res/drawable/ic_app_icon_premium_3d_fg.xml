@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Deep 3D drop shadow pill -->
+    <path
+        android:fillAlpha="0.48"
+        android:fillColor="#02081F"
+        android:pathData="M37,29H73A13,13 0 0,1 86,42V74A13,13 0 0,1 73,87H37A13,13 0 0,1 24,74V42A13,13 0 0,1 37,29Z" />
+    <!-- Sculpted 3D elevated cobalt tile -->
+    <path
+        android:strokeAlpha="0.65"
+        android:strokeColor="#DBEAFE"
+        android:strokeWidth="1.5"
+        android:pathData="M36,24H72A12,12 0 0,1 84,36V70A12,12 0 0,1 72,82H36A12,12 0 0,1 24,70V36A12,12 0 0,1 36,24Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="24"
+                android:startY="24"
+                android:endX="84"
+                android:endY="82"
+                android:type="linear">
+                <item android:color="#4FA4FF" android:offset="0.0" />
+                <item android:color="#1966F0" android:offset="0.52" />
+                <item android:color="#0E349A" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Top 3D beveled gloss -->
+    <path
+        android:fillAlpha="0.30"
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,25H72A11,11 0 0,1 83,36V42C66,48 42,48 25,42V36A11,11 0 0,1 36,25Z" />
+    <!-- Extruded handset shadow -->
+    <group
+        android:scaleX="1.98"
+        android:scaleY="1.98"
+        android:translateX="31.2"
+        android:translateY="31.6">
+        <path
+            android:fillAlpha="0.36"
+            android:fillColor="#041549"
+            android:pathData="M6.62,10.79C8.06,13.62 10.38,15.94 13.21,17.38L15.41,15.18C15.69,14.9 16.08,14.82 16.43,14.93C17.55,15.3 18.75,15.5 20,15.5C20.55,15.5 21,15.95 21,16.5V20C21,20.55 20.55,21 20,21C10.61,21 3,13.39 3,4C3,3.45 3.45,3 4,3H7.5C8.05,3 8.5,3.45 8.5,4C8.5,5.25 8.7,6.45 9.07,7.57C9.18,7.92 9.1,8.31 8.82,8.59L6.62,10.79Z" />
+    </group>
+    <!-- Pearl-white sculpted handset -->
+    <group
+        android:scaleX="1.98"
+        android:scaleY="1.98"
+        android:translateX="30.2"
+        android:translateY="29.4">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M6.62,10.79C8.06,13.62 10.38,15.94 13.21,17.38L15.41,15.18C15.69,14.9 16.08,14.82 16.43,14.93C17.55,15.3 18.75,15.5 20,15.5C20.55,15.5 21,15.95 21,16.5V20C21,20.55 20.55,21 20,21C10.61,21 3,13.39 3,4C3,3.45 3.45,3 4,3H7.5C8.05,3 8.5,3.45 8.5,4C8.5,5.25 8.7,6.45 9.07,7.57C9.18,7.92 9.1,8.31 8.82,8.59L6.62,10.79Z" />
+    </group>
+</vector>

@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,18 +62,26 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import android.telecom.PhoneAccountHandle
 import com.example.data.PersonalizationManager
 import com.example.model.ContactFormData
-import com.example.telecom.AiCallAssistantManager
+import com.example.model.SimAccountInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import com.example.telecom.AiAssistantUiState
 import com.example.telecom.CallRecordingManager
 import com.example.telecom.CallSmartIslandManager
 import com.example.telecom.CallStateManager
-import com.example.telecom.ContinuousConversationStage
+import com.example.telecom.DualSimManager
 import com.example.telecom.InCallActivity
+import com.example.telecom.IncomingCallPermissionHelper
+import com.example.telecom.OutgoingSimResolution
 import com.example.telecom.SmartIslandExpansionMode
 import com.example.ui.components.CallSmartIslandHost
 import com.example.ui.components.ColorOsBottomNavigationBar
 import com.example.ui.components.ColorOsOpening3DSplash
+import com.example.ui.components.SimSelectionDialog
 import com.example.ui.components.SmartIslandOverlayPermissionBanner
 import com.example.ui.personalization.PersonalizationStudioHost
 import com.example.ui.screens.BlockedNumbersScreen
@@ -83,6 +92,7 @@ import com.example.ui.screens.IncomingCallBannerCard
 import com.example.ui.screens.NewContactScreen
 import com.example.ui.screens.RecycleBinScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SpeedDialSettingsScreen
 import com.example.ui.screens.formatIncomingBannerSubtitle
 import com.example.ui.theme.ColorOsGreen
 import com.example.ui.theme.ColorOsRed
@@ -111,9 +121,14 @@ class MainActivity : ComponentActivity() {
             }
         }
         com.example.telecom.FirebaseAppCheckHelper.configureAppCheck(this, intent)
-        com.example.telecom.ColorInCallService.ensureNotificationChannels(applicationContext)
-        com.example.data.CallScreenWallpaperManager.ensureInitialized(applicationContext)
-        PersonalizationManager.ensureInitialized(applicationContext)
+        val appCtx = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            com.example.telecom.ColorInCallService.ensureNotificationChannels(appCtx)
+            com.example.telecom.CallSettingsController.loadBehaviorSettingsAsync(appCtx)
+            com.example.data.CallScreenWallpaperManager.ensureInitialized(appCtx)
+            com.example.data.AppIconManager.ensureInitializedAndRecover(appCtx)
+            PersonalizationManager.ensureInitialized(appCtx)
+        }
         handleIncomingDialIntent(intent)
 
         setContent {
@@ -160,66 +175,42 @@ fun ColorDialerRoot(
     val smartIslandState by CallSmartIslandManager.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var pendingCallNumber by remember { mutableStateOf<String?>(null) }
+    var pendingCallPermissionRequest by remember { mutableStateOf<PendingCallPermissionRequest?>(null) }
+    var pendingSimPickerState by remember { mutableStateOf<PendingSimPickerState?>(null) }
     var pendingSaveContactForm by remember { mutableStateOf<ContactFormData?>(null) }
-
-    val aiAssistantState by AiCallAssistantManager.uiState.collectAsStateWithLifecycle()
-    val isBannerDismissed by CallStateManager.isBannerDismissedBySwipe.collectAsStateWithLifecycle()
-
-    // Keep CallSmartIslandManager synchronized with live call, recording, and AI Assistant states
-    LaunchedEffect(activeCall, recordingState, aiAssistantState, isBannerDismissed) {
-        while (true) {
-            val call = activeCall
-            val elapsedSec = if (call != null && call.connectTimeMillis > 0L) {
-                ((System.currentTimeMillis() - call.connectTimeMillis) / 1000L).coerceAtLeast(0L)
-            } else {
-                0L
-            }
-            CallSmartIslandManager.onExternalStatesUpdated(
-                callState = call,
-                recordingState = recordingState,
-                aiState = aiAssistantState,
-                isBannerDismissedBySwipe = isBannerDismissed,
-                elapsedCallSeconds = elapsedSec
-            )
-            if (call == null && !CallSmartIslandManager.uiState.value.isClosingAnimationActive) {
-                break
-            }
-            delay(500L)
-        }
+    var pendingContactRingtoneUpdate by remember {
+        mutableStateOf<Triple<com.example.model.ContactItem, String?, String>?>(null)
     }
 
-    // Refresh permissions & data whenever activity resumes, and handle Continuous Conversation background/foreground safely
+    val isBannerDismissed by CallStateManager.isBannerDismissedBySwipe.collectAsStateWithLifecycle()
+
+    // Event-driven synchronization for CallSmartIslandManager (no periodic 500ms polling loop)
+    LaunchedEffect(activeCall, recordingState, isBannerDismissed) {
+        val call = activeCall
+        val elapsedSec = if (call != null && call.connectTimeMillis > 0L) {
+            ((System.currentTimeMillis() - call.connectTimeMillis) / 1000L).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        CallSmartIslandManager.onExternalStatesUpdated(
+            callState = call,
+            recordingState = recordingState,
+            aiState = AiAssistantUiState(),
+            isBannerDismissedBySwipe = isBannerDismissed,
+            elapsedCallSeconds = elapsedSec
+        )
+    }
+
+    // Refresh permissions & data whenever activity resumes
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    viewModel.refreshAllData()
-                    CallSmartIslandManager.refreshOverlayPermissionState(context)
-                    AiCallAssistantManager.onAppReturnedToForeground()
-                }
-                Lifecycle.Event.ON_STOP -> {
-                    AiCallAssistantManager.onAppMovedToBackground()
-                }
-                else -> {}
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshAllData()
+                CallSmartIslandManager.refreshOverlayPermissionState(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    // Track screen switches during an active Continuous Conversation session
-    LaunchedEffect(uiState.subScreen, uiState.selectedBottomTab) {
-        val screenName = when (uiState.subScreen) {
-            is DialerSubScreen.ContactDetail -> "ContactDetail"
-            is DialerSubScreen.ContactForm -> "ContactForm"
-            is DialerSubScreen.PersonalizationStudio -> "PersonalizationStudio"
-            DialerSubScreen.Settings -> "Settings"
-            DialerSubScreen.BlockedNumbers -> "BlockedNumbers"
-            DialerSubScreen.RecycleBin -> "RecycleBin"
-            DialerSubScreen.None -> if (uiState.selectedBottomTab == 0) "Dialpad" else "Contacts"
-        }
-        AiCallAssistantManager.onScreenSwitched(screenName)
     }
 
     // Show snackbar messages
@@ -238,28 +229,29 @@ fun ColorDialerRoot(
         viewModel.refreshAllData()
     }
 
+    // Dedicated Android 13+ POST_NOTIFICATIONS launcher invoked strictly from user action
+    val postNotificationsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshAllData()
+        if (!granted) {
+            val status = IncomingCallPermissionHelper.evaluate(context)
+            viewModel.showMessage(
+                IncomingCallPermissionHelper.notificationDisabledRecoveryMessage(status)
+            )
+        }
+    }
+
+    val rootCoroutineScope = rememberCoroutineScope()
+    var isResolvingOutgoingCall by remember { mutableStateOf(false) }
+
     var hasCheckedStartupCallPermissions by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(uiState.isDefaultDialer, uiState.showFirstLaunchRoleDialog) {
         if (!hasCheckedStartupCallPermissions &&
             (uiState.isDefaultDialer || !uiState.showFirstLaunchRoleDialog)
         ) {
             hasCheckedStartupCallPermissions = true
-            val requiredPerms = mutableListOf(
-                Manifest.permission.READ_PHONE_STATE,
-                Manifest.permission.CALL_PHONE,
-                Manifest.permission.ANSWER_PHONE_CALLS,
-                Manifest.permission.READ_CONTACTS,
-                Manifest.permission.READ_CALL_LOG
-            )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                requiredPerms.add(Manifest.permission.READ_PHONE_NUMBERS)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                requiredPerms.add(Manifest.permission.BLUETOOTH_CONNECT)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                requiredPerms.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
+            val requiredPerms = buildStartupCallRuntimePermissions(Build.VERSION.SDK_INT)
             val missingPerms = requiredPerms.filter { perm ->
                 androidx.core.content.ContextCompat.checkSelfPermission(
                     context,
@@ -294,7 +286,7 @@ fun ColorDialerRoot(
         }
     }
 
-    // Write Contacts permission launcher for saving/editing contacts
+    // Write Contacts permission launcher for saving/editing contacts & contact ringtones
     val writeContactsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
@@ -302,10 +294,24 @@ fun ColorDialerRoot(
         val canWrite = result[Manifest.permission.WRITE_CONTACTS] == true
         val pendingForm = pendingSaveContactForm
         pendingSaveContactForm = null
+        val pendingRingtone = pendingContactRingtoneUpdate
+        pendingContactRingtoneUpdate = null
         if (canWrite && pendingForm != null) {
             viewModel.saveContact(pendingForm)
+        } else if (canWrite && pendingRingtone != null) {
+            viewModel.updateContactRingtone(
+                contact = pendingRingtone.first,
+                ringtoneUri = pendingRingtone.second,
+                ringtoneTitle = pendingRingtone.third
+            )
         } else if (!canWrite) {
-            viewModel.showMessage("Contacts write permission is required to save or edit contacts.")
+            viewModel.showMessage(
+                if (pendingRingtone != null) {
+                    "Contacts write permission is required to save a contact ringtone."
+                } else {
+                    "Contacts write permission is required to save or edit contacts."
+                }
+            )
         }
     }
 
@@ -331,19 +337,64 @@ fun ColorDialerRoot(
     val callPhonePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        viewModel.syncPermissionsAndRoleStatus()
+        viewModel.refreshAllData()
         val canCall = result[Manifest.permission.CALL_PHONE] == true
-        val numberToCall = pendingCallNumber
-        pendingCallNumber = null
-        if (canCall && !numberToCall.isNullOrBlank()) {
-            val selectedSim = uiState.simAccounts.firstOrNull()?.handle
-            CallStateManager.placeRealCall(
-                context = context,
-                rawNumber = numberToCall,
-                phoneAccountHandle = selectedSim,
-                onNeedPermission = {},
-                onError = { err -> viewModel.showMessage(err) }
-            )
+        val req = pendingCallPermissionRequest
+        pendingCallPermissionRequest = null
+        if (canCall && req != null && req.number.isNotBlank()) {
+            if (req.phoneAccountHandle != null) {
+                CallStateManager.placeRealCall(
+                    context = context,
+                    rawNumber = req.number,
+                    phoneAccountHandle = req.phoneAccountHandle,
+                    isVideo = req.isVideo,
+                    onNeedPermission = {},
+                    onError = { err -> viewModel.showMessage(err) }
+                )
+            } else {
+                if (!isResolvingOutgoingCall) {
+                    isResolvingOutgoingCall = true
+                    rootCoroutineScope.launch {
+                        try {
+                            when (val resolution = viewModel.resolveOutgoingCallAsync(req.number)) {
+                                is OutgoingSimResolution.PlaceCallDirectly -> {
+                                    CallStateManager.placeRealCall(
+                                        context = context,
+                                        rawNumber = req.number,
+                                        phoneAccountHandle = resolution.handle,
+                                        isVideo = req.isVideo,
+                                        onNeedPermission = {},
+                                        onError = { err -> viewModel.showMessage(err) }
+                                    )
+                                }
+                                is OutgoingSimResolution.ShowSimPicker -> {
+                                    pendingSimPickerState = PendingSimPickerState(
+                                        number = req.number,
+                                        isVideo = req.isVideo,
+                                        availableSims = resolution.availableSims,
+                                        headerNotice = resolution.headerNotice
+                                    )
+                                }
+                                is OutgoingSimResolution.SelectedSimUnavailable -> {
+                                    viewModel.applyUnavailableSimFallback(resolution.fallbackMode)
+                                    if (resolution.availableSims.isNotEmpty()) {
+                                        pendingSimPickerState = PendingSimPickerState(
+                                            number = req.number,
+                                            isVideo = req.isVideo,
+                                            availableSims = resolution.availableSims,
+                                            headerNotice = resolution.message
+                                        )
+                                    } else {
+                                        viewModel.showMessage(resolution.message)
+                                    }
+                                }
+                            }
+                        } finally {
+                            isResolvingOutgoingCall = false
+                        }
+                    }
+                }
+            }
         } else if (!canCall) {
             viewModel.showMessage("Phone call permission is required to place calls directly.")
         }
@@ -357,28 +408,11 @@ fun ColorDialerRoot(
         viewModel.refreshAllData()
         val nowDefault = CallStateManager.isDefaultDialer(context)
         if (nowDefault) {
-            viewModel.showMessage("Phone is now set as your Default Phone App.")
+            viewModel.showMessage("HET Dialer is now set as your Default Phone App.")
         } else {
             viewModel.showMessage("Default Phone App role not granted. Full incoming/active call screen requires Default Phone App status.")
         }
-        val permsToRequest = mutableListOf(
-            Manifest.permission.READ_CONTACTS,
-            Manifest.permission.WRITE_CONTACTS,
-            Manifest.permission.READ_CALL_LOG,
-            Manifest.permission.WRITE_CALL_LOG,
-            Manifest.permission.READ_PHONE_STATE,
-            Manifest.permission.CALL_PHONE,
-            Manifest.permission.ANSWER_PHONE_CALLS
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            permsToRequest.add(Manifest.permission.READ_PHONE_NUMBERS)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            permsToRequest.add(Manifest.permission.BLUETOOTH_CONNECT)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
+        val permsToRequest = buildFullDialerRuntimePermissions(Build.VERSION.SDK_INT)
         corePermissionsLauncher.launch(permsToRequest.toTypedArray())
     }
 
@@ -395,24 +429,102 @@ fun ColorDialerRoot(
         }
     }
 
-    fun initiateCall(rawNumber: String) {
-        val selectedSim = uiState.simAccounts.firstOrNull()?.handle
+    fun handleOpenNotificationSettings() {
+        val status = IncomingCallPermissionHelper.evaluate(context)
+        val hostActivity = context as? ComponentActivity
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !status.hasPostNotificationsPermission &&
+            status.areNotificationsEnabled &&
+            !status.isIncomingCallChannelBlocked &&
+            hostActivity != null &&
+            androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(
+                hostActivity,
+                Manifest.permission.POST_NOTIFICATIONS
+            )
+        ) {
+            postNotificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        val opened = IncomingCallPermissionHelper.openAppNotificationSettings(context)
+        if (!opened) {
+            viewModel.showMessage(
+                IncomingCallPermissionHelper.notificationDisabledRecoveryMessage(status)
+            )
+        }
+    }
+
+    fun handleOpenFullScreenIntentSettings() {
+        val opened = IncomingCallPermissionHelper.openFullScreenIntentSettings(context)
+        if (!opened) {
+            viewModel.showMessage(
+                "Full-screen notification settings are not directly available on this device. Open System Settings > Apps > Notifications."
+            )
+        }
+    }
+
+    fun placeResolvedCall(
+        rawNumber: String,
+        phoneAccountHandle: PhoneAccountHandle?,
+        isVideo: Boolean = false
+    ) {
         CallStateManager.placeRealCall(
             context = context,
             rawNumber = rawNumber,
-            phoneAccountHandle = selectedSim,
+            phoneAccountHandle = phoneAccountHandle,
+            isVideo = isVideo,
             onNeedPermission = {
-                pendingCallNumber = rawNumber
+                pendingCallPermissionRequest = PendingCallPermissionRequest(
+                    number = rawNumber,
+                    phoneAccountHandle = phoneAccountHandle,
+                    isVideo = isVideo
+                )
                 callPhonePermissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.CALL_PHONE,
-                        Manifest.permission.READ_PHONE_STATE,
-                        Manifest.permission.ANSWER_PHONE_CALLS
-                    )
+                    buildPlaceCallRuntimePermissions(Build.VERSION.SDK_INT).toTypedArray()
                 )
             },
             onError = { err -> viewModel.showMessage(err) }
         )
+    }
+
+    fun initiateCall(rawNumber: String, isVideo: Boolean = false) {
+        if (isResolvingOutgoingCall) return
+        isResolvingOutgoingCall = true
+        rootCoroutineScope.launch {
+            try {
+                when (val resolution = viewModel.resolveOutgoingCallAsync(rawNumber)) {
+                    is OutgoingSimResolution.PlaceCallDirectly -> {
+                        placeResolvedCall(
+                            rawNumber = rawNumber,
+                            phoneAccountHandle = resolution.handle,
+                            isVideo = isVideo
+                        )
+                    }
+                    is OutgoingSimResolution.ShowSimPicker -> {
+                        pendingSimPickerState = PendingSimPickerState(
+                            number = rawNumber,
+                            isVideo = isVideo,
+                            availableSims = resolution.availableSims,
+                            headerNotice = resolution.headerNotice
+                        )
+                    }
+                    is OutgoingSimResolution.SelectedSimUnavailable -> {
+                        viewModel.applyUnavailableSimFallback(resolution.fallbackMode)
+                        if (resolution.availableSims.isNotEmpty()) {
+                            pendingSimPickerState = PendingSimPickerState(
+                                number = rawNumber,
+                                isVideo = isVideo,
+                                availableSims = resolution.availableSims,
+                                headerNotice = resolution.message
+                            )
+                        } else {
+                            viewModel.showMessage(resolution.message)
+                        }
+                    }
+                }
+            } finally {
+                isResolvingOutgoingCall = false
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -453,91 +565,6 @@ fun ColorDialerRoot(
                 }
             }
 
-            // Compact Floating Continuous Gujarati Conversation Bar across app screens
-            val contState = aiAssistantState.continuousConversation
-            if (contState.isRunning || contState.stage == ContinuousConversationStage.PAUSED) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF172A3A))
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                        .testTag("continuous_conversation_floating_bar"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ગુજરાતી AI વાતચીત • ${contState.stage.labelEnglish} (${contState.stage.labelGujarati})",
-                            color = Color(0xFF7CE8A6),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val latestLine = contState.partialGujaratiText
-                            .ifBlank { contState.lastAiGujaratiResponse }
-                            .ifBlank { contState.lastRecognizedGujaratiText }
-                            .ifBlank { contState.statusDetailGujarati }
-                        Text(
-                            text = latestLine,
-                            color = ColorOsWhite,
-                            fontSize = 10.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Surface(
-                            color = if (contState.stage == ContinuousConversationStage.PAUSED) {
-                                ColorOsGreen
-                            } else {
-                                Color.White.copy(alpha = 0.16f)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    if (contState.stage == ContinuousConversationStage.PAUSED) {
-                                        AiCallAssistantManager.resumeSession()
-                                    } else {
-                                        AiCallAssistantManager.pauseSession()
-                                    }
-                                }
-                                .testTag("floating_bar_pause_resume_btn")
-                        ) {
-                            Text(
-                                text = if (contState.stage == ContinuousConversationStage.PAUSED) "Resume" else "Pause",
-                                color = ColorOsWhite,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                        Surface(
-                            color = ColorOsRed,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    AiCallAssistantManager.stopSession(
-                                        reasonNote = "વપરાશકર્તા દ્વારા સતત ગુજરાતી વાતચીત બંધ કરવામાં આવી."
-                                    )
-                                }
-                                .testTag("floating_bar_stop_btn")
-                        ) {
-                            Text(
-                                text = "Stop",
-                                color = ColorOsWhite,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
             // Main Screen & Sub-Screens Routing
             when (val sub = uiState.subScreen) {
                 is DialerSubScreen.ContactDetail -> {
@@ -561,24 +588,53 @@ fun ColorDialerRoot(
                             contactCallLogs = contactLogs,
                             isSavedContact = isSaved,
                             isBlockedNumber = isBlocked,
+                            isPhoneBlocked = { phone -> viewModel.isNumberBlocked(phone) },
                             onBack = { viewModel.navigateBackToMain() },
                             onPlaceCall = { number -> initiateCall(number) },
                             onSendSms = { number -> CallStateManager.openSmsComposer(context, number) },
                             onStartVideoCall = { number, onMsg ->
-                                CallStateManager.launchVideoCall(
+                                if (CallStateManager.isGoogleMeetInstalled(context)) {
+                                    CallStateManager.launchGoogleMeetVideoCall(
+                                        context = context,
+                                        rawNumber = number,
+                                        onMessage = onMsg
+                                    )
+                                } else if (CallStateManager.isCarrierVideoSupported(context)) {
+                                    initiateCall(number, isVideo = true)
+                                } else {
+                                    CallStateManager.launchVideoCall(
+                                        context = context,
+                                        rawNumber = number,
+                                        onNeedCallPermission = {
+                                            pendingCallPermissionRequest = PendingCallPermissionRequest(
+                                                number = number,
+                                                phoneAccountHandle = null,
+                                                isVideo = true
+                                            )
+                                            callPhonePermissionLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.CALL_PHONE,
+                                                    Manifest.permission.READ_PHONE_STATE
+                                                )
+                                            )
+                                        },
+                                        onMessage = onMsg
+                                    )
+                                }
+                            },
+                            onStartMeetVideoCall = { number, onMsg ->
+                                CallStateManager.launchGoogleMeetVideoCall(
                                     context = context,
                                     rawNumber = number,
-                                    onNeedCallPermission = {
-                                        pendingCallNumber = number
-                                        callPhonePermissionLauncher.launch(
-                                            arrayOf(
-                                                Manifest.permission.CALL_PHONE,
-                                                Manifest.permission.READ_PHONE_STATE
-                                            )
-                                        )
-                                    },
                                     onMessage = onMsg
                                 )
+                            },
+                            onStartCarrierVideoCall = { number, onMsg ->
+                                if (CallStateManager.isCarrierVideoSupported(context)) {
+                                    initiateCall(number, isVideo = true)
+                                } else {
+                                    onMsg("Carrier video calling (ViLTE) is not supported on this device or SIM.")
+                                }
                             },
                             onToggleFavorite = {
                                 if (uiState.hasWriteContactsPermission) {
@@ -613,6 +669,20 @@ fun ColorDialerRoot(
                                 } else {
                                     viewModel.blockNumber(phone, resolvedContact.displayName)
                                 }
+                            },
+                            ringtones = uiState.ringtones,
+                            onUpdateContactRingtone = { targetContact, ringtoneUri, ringtoneTitle ->
+                                if (uiState.hasWriteContactsPermission) {
+                                    viewModel.updateContactRingtone(targetContact, ringtoneUri, ringtoneTitle)
+                                } else {
+                                    pendingContactRingtoneUpdate = Triple(targetContact, ringtoneUri, ringtoneTitle)
+                                    writeContactsLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.WRITE_CONTACTS,
+                                            Manifest.permission.READ_CONTACTS
+                                        )
+                                    )
+                                }
                             }
                         )
                     } else {
@@ -625,6 +695,7 @@ fun ColorDialerRoot(
                 is DialerSubScreen.ContactForm -> {
                     NewContactScreen(
                         initialForm = sub.initialData,
+                        ringtones = uiState.ringtones,
                         onCancel = { viewModel.navigateBackToMain() },
                         onSave = { form ->
                             if (uiState.hasWriteContactsPermission) {
@@ -674,7 +745,48 @@ fun ColorDialerRoot(
                         onMergeDuplicates = { viewModel.mergeAllDuplicateGroups() },
                         onManualSyncContacts = { viewModel.triggerManualContactsSync() },
                         onRequestPermissionsAndRole = { requestDefaultDialerRole() },
-                        onOpenPersonalizationStudio = { viewModel.openPersonalizationStudio() }
+                        onOpenPersonalizationStudio = { viewModel.openPersonalizationStudio() },
+                        speedDialCount = uiState.speedDialEntries.size,
+                        onOpenSpeedDial = {
+                            viewModel.openSpeedDialScreen(
+                                initialSelectedDigit = null,
+                                returnToSettings = true
+                            )
+                        },
+                        contacts = uiState.contacts,
+                        incomingCallPermissionStatus = uiState.incomingCallPermissionStatus,
+                        onOpenNotificationSettings = { handleOpenNotificationSettings() },
+                        onOpenFullScreenIntentSettings = { handleOpenFullScreenIntentSettings() },
+                        outgoingSimPreference = uiState.outgoingSimPreference,
+                        onSelectDefaultSimPreference = { mode, sim ->
+                            viewModel.selectDefaultSimPreference(mode, sim)
+                        }
+                    )
+                }
+
+                is DialerSubScreen.SpeedDial -> {
+                    SpeedDialSettingsScreen(
+                        speedDialEntries = uiState.speedDialEntries,
+                        contacts = uiState.contacts,
+                        initialSelectedDigit = sub.initialSelectedDigit,
+                        onBack = {
+                            if (sub.returnToSettings) {
+                                viewModel.openSettingsScreen()
+                            } else {
+                                viewModel.navigateBackToMain()
+                            }
+                        },
+                        onAssignSpeedDial = { digit, phone, name, contactId, photoUri ->
+                            viewModel.assignSpeedDial(
+                                digit = digit,
+                                phoneNumber = phone,
+                                contactName = name,
+                                contactId = contactId,
+                                photoUri = photoUri
+                            )
+                        },
+                        onClearSpeedDial = { digit -> viewModel.clearSpeedDial(digit) },
+                        onQuickCall = { number -> initiateCall(number) }
                     )
                 }
 
@@ -771,7 +883,19 @@ fun ColorDialerRoot(
                                             )
                                         )
                                     },
-                                    onRequestDefaultDialerRole = { requestDefaultDialerRole() }
+                                    onRequestDefaultDialerRole = { requestDefaultDialerRole() },
+                                    speedDialEntries = uiState.speedDialEntries,
+                                    onOpenSpeedDialSettings = { digit ->
+                                        viewModel.openSpeedDialScreen(
+                                            initialSelectedDigit = digit,
+                                            returnToSettings = false
+                                        )
+                                    },
+                                    incomingCallPermissionStatus = uiState.incomingCallPermissionStatus,
+                                    onOpenNotificationSettings = { handleOpenNotificationSettings() },
+                                    onOpenFullScreenIntentSettings = { handleOpenFullScreenIntentSettings() },
+                                    simAccounts = uiState.simAccounts,
+                                    outgoingSimPreference = uiState.outgoingSimPreference
                                 )
                             } else {
                                 ContactsTabScreen(
@@ -876,6 +1000,26 @@ fun ColorDialerRoot(
         }
     }
 
+    // Dual SIM Outgoing Call Picker Dialog
+    pendingSimPickerState?.let { pickerReq ->
+        SimSelectionDialog(
+            targetNumber = pickerReq.number,
+            availableSims = pickerReq.availableSims,
+            headerNotice = pickerReq.headerNotice,
+            onSelectSim = { chosenSim ->
+                pendingSimPickerState = null
+                placeResolvedCall(
+                    rawNumber = pickerReq.number,
+                    phoneAccountHandle = chosenSim.handle,
+                    isVideo = pickerReq.isVideo
+                )
+            },
+            onDismiss = {
+                pendingSimPickerState = null
+            }
+        )
+    }
+
     // First-Launch Default Phone App Explanation & RoleManager Prompt
     if (uiState.showFirstLaunchRoleDialog && !uiState.isDefaultDialer) {
         val cardBg = MaterialTheme.colorScheme.background
@@ -924,18 +1068,10 @@ fun ColorDialerRoot(
                 TextButton(
                     onClick = {
                         viewModel.dismissFirstLaunchRoleDialog()
-                        val perms = mutableListOf(
-                            Manifest.permission.READ_CONTACTS,
-                            Manifest.permission.WRITE_CONTACTS,
-                            Manifest.permission.READ_CALL_LOG,
-                            Manifest.permission.WRITE_CALL_LOG,
-                            Manifest.permission.READ_PHONE_STATE,
-                            Manifest.permission.CALL_PHONE,
-                            Manifest.permission.ANSWER_PHONE_CALLS
+                        val perms = buildFullDialerRuntimePermissions(
+                            sdkInt = Build.VERSION.SDK_INT,
+                            includeOptionalPhoneNumbersAndBluetooth = false
                         )
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            perms.add(Manifest.permission.POST_NOTIFICATIONS)
-                        }
                         corePermissionsLauncher.launch(perms.toTypedArray())
                     },
                     modifier = Modifier.testTag("dialog_continue_limited_btn")
@@ -949,3 +1085,74 @@ fun ColorDialerRoot(
         )
     }
 }
+
+internal fun buildStartupCallRuntimePermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<String> {
+    val perms = mutableListOf(
+        Manifest.permission.READ_PHONE_STATE,
+        Manifest.permission.CALL_PHONE,
+        Manifest.permission.READ_CONTACTS,
+        Manifest.permission.READ_CALL_LOG
+    )
+    if (sdkInt >= Build.VERSION_CODES.O) {
+        perms.add(Manifest.permission.ANSWER_PHONE_CALLS)
+        perms.add(Manifest.permission.READ_PHONE_NUMBERS)
+    }
+    if (sdkInt >= Build.VERSION_CODES.S) {
+        perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+    }
+    if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+        perms.add(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    return perms
+}
+
+internal fun buildFullDialerRuntimePermissions(
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    includeOptionalPhoneNumbersAndBluetooth: Boolean = true
+): List<String> {
+    val perms = mutableListOf(
+        Manifest.permission.READ_CONTACTS,
+        Manifest.permission.WRITE_CONTACTS,
+        Manifest.permission.READ_CALL_LOG,
+        Manifest.permission.WRITE_CALL_LOG,
+        Manifest.permission.READ_PHONE_STATE,
+        Manifest.permission.CALL_PHONE
+    )
+    if (sdkInt >= Build.VERSION_CODES.O) {
+        perms.add(Manifest.permission.ANSWER_PHONE_CALLS)
+        if (includeOptionalPhoneNumbersAndBluetooth) {
+            perms.add(Manifest.permission.READ_PHONE_NUMBERS)
+        }
+    }
+    if (includeOptionalPhoneNumbersAndBluetooth && sdkInt >= Build.VERSION_CODES.S) {
+        perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+    }
+    if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+        perms.add(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    return perms
+}
+
+internal fun buildPlaceCallRuntimePermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<String> {
+    val perms = mutableListOf(
+        Manifest.permission.CALL_PHONE,
+        Manifest.permission.READ_PHONE_STATE
+    )
+    if (sdkInt >= Build.VERSION_CODES.O) {
+        perms.add(Manifest.permission.ANSWER_PHONE_CALLS)
+    }
+    return perms
+}
+
+private data class PendingCallPermissionRequest(
+    val number: String,
+    val phoneAccountHandle: PhoneAccountHandle?,
+    val isVideo: Boolean = false
+)
+
+private data class PendingSimPickerState(
+    val number: String,
+    val isVideo: Boolean = false,
+    val availableSims: List<SimAccountInfo>,
+    val headerNotice: String? = null
+)

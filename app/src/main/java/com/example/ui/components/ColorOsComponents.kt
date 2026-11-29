@@ -149,14 +149,14 @@ fun ColorOsOpening3DSplash(
             ) {
                 Icon(
                     imageVector = Icons.Filled.Call,
-                    contentDescription = "Phone",
+                    contentDescription = "HET Dialer",
                     tint = Color.White,
                     modifier = Modifier.size(52.dp)
                 )
             }
             Spacer(modifier = Modifier.height(18.dp))
             Text(
-                text = "Phone",
+                text = "HET Dialer",
                 color = MaterialTheme.colorScheme.onBackground,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Medium
@@ -372,6 +372,7 @@ fun CallDirectionArrowIcon(
 ) {
     val tint = when (direction) {
         CallDirection.MISSED -> ColorOsRed
+        CallDirection.BLOCKED -> ColorOsRed.copy(alpha = 0.85f)
         else -> Color(0xFF757575)
     }
     Canvas(modifier = modifier.size(14.dp)) {

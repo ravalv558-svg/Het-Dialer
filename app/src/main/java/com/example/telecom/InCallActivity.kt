@@ -1,5 +1,7 @@
 package com.example.telecom
 
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
@@ -21,18 +23,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.MainActivity
+import com.example.data.CallScreenWallpaperManager
 import com.example.data.DialerRepository
 import com.example.data.PersonalizationManager
 import com.example.ui.screens.ActiveCallScreen
 import com.example.ui.screens.IncomingCallPresentationMode
 import com.example.ui.screens.IncomingCallScreen
 import com.example.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class InCallActivity : ComponentActivity() {
 
     companion object {
+        const val ACTION_OPEN_INCOMING_FROM_NOTIFICATION = "com.example.telecom.ACTION_OPEN_INCOMING_FROM_NOTIFICATION"
+        const val ACTION_SYSTEM_FULL_SCREEN_ALERT = "com.example.telecom.ACTION_SYSTEM_FULL_SCREEN_ALERT"
+        const val ACTION_OPEN_ACTIVE_CALL = "com.example.telecom.ACTION_OPEN_ACTIVE_CALL"
+        const val EXTRA_USER_TAPPED_INCOMING_NOTIFICATION = "extra_user_tapped_incoming_notification"
         const val EXTRA_INITIAL_INCOMING_MODE = "extra_initial_incoming_mode"
         const val EXTRA_COMPACT_INCOMING_ONLY = "extra_compact_incoming_only"
         const val EXTRA_FORCE_FULL_ACTIVE_UI = "extra_force_full_active_ui"
@@ -40,15 +50,22 @@ class InCallActivity : ComponentActivity() {
 
     private var compactIncomingOnly by mutableStateOf(false)
     private var forceFullActiveUi by mutableStateOf(true)
+    private var allowIncomingFullScreenPresentation by mutableStateOf(false)
+    private var isKeyguardLockedState by mutableStateOf(false)
     private var lastResumedElapsedMs: Long = 0L
     private var userExplicitlyLeftActivity: Boolean = false
     private val activityInstanceToken: Int = System.identityHashCode(this)
 
-        override fun onCreate(savedInstanceState: Bundle?) {
+    override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         FirebaseAppCheckHelper.configureAppCheck(this, intent)
-        PersonalizationManager.ensureInitialized(applicationContext)
+        val appCtx = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            PersonalizationManager.ensureInitialized(appCtx)
+            CallScreenWallpaperManager.ensureInitialized(appCtx)
+        }
+        refreshKeyguardState()
         configureLockscreenPresentation()
         parseWindowModeFromIntent(intent)
 
@@ -64,7 +81,6 @@ class InCallActivity : ComponentActivity() {
                 val incomingMode by CallStateManager.incomingPresentationMode.collectAsStateWithLifecycle()
                 val isBannerDismissed by CallStateManager.isBannerDismissedBySwipe.collectAsStateWithLifecycle()
                 val recordingState by CallRecordingManager.sessionState.collectAsStateWithLifecycle()
-                val aiState by AiCallAssistantManager.uiState.collectAsStateWithLifecycle()
                 var hasObservedActiveCall by remember { mutableStateOf(activeCall != null) }
 
                 LaunchedEffect(activeCall) {
@@ -73,25 +89,22 @@ class InCallActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(activeCall, recordingState, aiState, isBannerDismissed) {
-                    while (true) {
-                        val call = activeCall
-                        val elapsedSec = if (call != null && call.connectTimeMillis > 0L) {
-                            ((System.currentTimeMillis() - call.connectTimeMillis) / 1000L).coerceAtLeast(0L)
-                        } else {
-                            0L
-                        }
-                        CallSmartIslandManager.onExternalStatesUpdated(
-                            callState = call,
-                            recordingState = recordingState,
-                            aiState = aiState,
-                            isBannerDismissedBySwipe = isBannerDismissed,
-                            elapsedCallSeconds = elapsedSec,
-                            isFullScreenCallUiVisible = true
-                        )
-                        if (call == null) break
-                        delay(500L)
+                // Event-driven state sync while InCallActivity is visible (no 500ms polling loop)
+                LaunchedEffect(activeCall, recordingState, isBannerDismissed) {
+                    val call = activeCall
+                    val elapsedSec = if (call != null && call.connectTimeMillis > 0L) {
+                        ((System.currentTimeMillis() - call.connectTimeMillis) / 1000L).coerceAtLeast(0L)
+                    } else {
+                        0L
                     }
+                    CallSmartIslandManager.onExternalStatesUpdated(
+                        callState = call,
+                        recordingState = recordingState,
+                        aiState = AiAssistantUiState(),
+                        isBannerDismissedBySwipe = isBannerDismissed,
+                        elapsedCallSeconds = elapsedSec,
+                        isFullScreenCallUiVisible = true
+                    )
                 }
 
                 LaunchedEffect(
@@ -100,6 +113,7 @@ class InCallActivity : ComponentActivity() {
                     isBannerDismissed,
                     compactIncomingOnly,
                     forceFullActiveUi,
+                    allowIncomingFullScreenPresentation,
                     hasObservedActiveCall
                 ) {
                     val call = activeCall
@@ -115,9 +129,17 @@ class InCallActivity : ComponentActivity() {
                             }
                         }
                     } else if (call.isRinging) {
-                        // Do not display HET Phone's custom full-screen incoming call interface;
-                        // incoming calls use only Android's native heads-up notification.
-                        dismissWithoutAnimation()
+                        if (!allowIncomingFullScreenPresentation) {
+                            // Only dismiss stray non-incoming launches while ringing; keep legitimate
+                            // full-screen incoming call alerts and notification taps open.
+                            dismissWithoutAnimation()
+                        } else {
+                            if (compactIncomingOnly || !forceFullActiveUi) {
+                                compactIncomingOnly = false
+                                forceFullActiveUi = true
+                            }
+                            configureFullScreenCallWindow()
+                        }
                     } else {
                         // Outgoing dialing, connecting, active, or holding call:
                         // ALWAYS display the Full-Screen Active Call Screen.
@@ -130,7 +152,43 @@ class InCallActivity : ComponentActivity() {
                 }
 
                 val currentCall = activeCall
-                if (currentCall != null && !currentCall.isRinging) {
+                if (currentCall != null && currentCall.isRinging && allowIncomingFullScreenPresentation) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        IncomingCallScreen(
+                            callState = currentCall,
+                            onAnswer = {
+                                CallStateManager.answerRingingCall(this@InCallActivity)
+                            },
+                            onDecline = {
+                                val targetId = currentCall.callId
+                                val otherCallsRemain = CallStateManager.hasOtherLiveCallsRemaining(
+                                    excludingCallId = targetId
+                                )
+                                CallStateManager.rejectOrDisconnectCall(
+                                    context = this@InCallActivity,
+                                    targetCallId = targetId,
+                                    preferRingingIfUnspecified = true
+                                )
+                                if (!otherCallsRemain) {
+                                    dismissWithoutAnimation()
+                                }
+                            },
+                            onRejectWithSms = { smsBody ->
+                                val targetId = currentCall.callId
+                                val otherCallsRemain = CallStateManager.hasOtherLiveCallsRemaining(
+                                    excludingCallId = targetId
+                                )
+                                CallStateManager.rejectWithSmsReply(this@InCallActivity, smsBody)
+                                if (!otherCallsRemain) {
+                                    dismissWithoutAnimation()
+                                }
+                            },
+                            initialMode = IncomingCallPresentationMode.FULL_SCREEN,
+                            externalMode = IncomingCallPresentationMode.FULL_SCREEN,
+                            isDeviceLocked = isKeyguardLockedState
+                        )
+                    }
+                } else if (currentCall != null && !currentCall.isRinging) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         run {
                             // Minimizing InCallActivity via system Back button closes the Full-Screen Call UI
@@ -141,17 +199,28 @@ class InCallActivity : ComponentActivity() {
                                 dismissWithoutAnimation()
                             }
 
-                            val savedNote = remember(currentCall.number) {
-                                repository.loadCallNote(currentCall.number)
+                            var savedNote by remember(currentCall.number) { mutableStateOf("") }
+                            LaunchedEffect(currentCall.number) {
+                                val loadedNote = repository.loadCallNoteAsync(currentCall.number)
+                                if (!this@InCallActivity.isDestroyed && !this@InCallActivity.isFinishing) {
+                                    savedNote = loadedNote
+                                }
                             }
                             ActiveCallScreen(
                                 callState = currentCall,
                                 initialNote = savedNote,
                                 onSaveNote = { note ->
-                                    repository.saveCallNote(currentCall.number, note)
-                                    CallStateManager.showStatusMessage(
-                                        "Note saved for ${currentCall.displayName ?: currentCall.number}"
-                                    )
+                                    savedNote = note
+                                    val targetNumber = currentCall.number
+                                    val targetLabel = currentCall.displayName ?: currentCall.number
+                                    lifecycleScope.launch {
+                                        repository.saveCallNoteAsync(targetNumber, note)
+                                        if (!this@InCallActivity.isDestroyed && !this@InCallActivity.isFinishing) {
+                                            CallStateManager.showStatusMessage(
+                                                "Note saved for $targetLabel"
+                                            )
+                                        }
+                                    }
                                 },
                                 onToggleMute = { CallStateManager.toggleMute() },
                                 onToggleSpeaker = { CallStateManager.toggleSpeakerphone() },
@@ -174,8 +243,17 @@ class InCallActivity : ComponentActivity() {
                                 onRecordClick = { CallStateManager.handleRecordButtonClick() },
                                 onPlayDtmf = { digit -> CallStateManager.playDtmfTone(digit) },
                                 onEndCall = {
-                                    CallStateManager.rejectOrDisconnectCall(this@InCallActivity)
-                                    dismissWithoutAnimation()
+                                    val targetId = currentCall.callId
+                                    val otherCallsRemain = CallStateManager.hasOtherLiveCallsRemaining(
+                                        excludingCallId = targetId
+                                    )
+                                    CallStateManager.rejectOrDisconnectCall(
+                                        context = this@InCallActivity,
+                                        targetCallId = targetId
+                                    )
+                                    if (!otherCallsRemain) {
+                                        dismissWithoutAnimation()
+                                    }
                                 },
                                 onAcceptWaitingCall = {
                                     CallStateManager.answerRingingCall(this@InCallActivity)
@@ -197,6 +275,8 @@ class InCallActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         userExplicitlyLeftActivity = false
+        refreshKeyguardState()
+        configureLockscreenPresentation()
         if (lastResumedElapsedMs <= 0L) {
             lastResumedElapsedMs = SystemClock.elapsedRealtime()
         }
@@ -206,6 +286,7 @@ class InCallActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         userExplicitlyLeftActivity = false
+        refreshKeyguardState()
         lastResumedElapsedMs = SystemClock.elapsedRealtime()
         CallStateManager.setInCallActivityVisible(true, activityInstanceToken)
     }
@@ -265,6 +346,7 @@ class InCallActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         userExplicitlyLeftActivity = false
+        refreshKeyguardState()
         configureLockscreenPresentation()
         parseWindowModeFromIntent(intent)
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
@@ -277,12 +359,24 @@ class InCallActivity : ComponentActivity() {
         val isCurrentlyRinging = currentCall?.isRinging == true
         val initialModeExtra = intent?.getStringExtra(EXTRA_INITIAL_INCOMING_MODE)
         val explicitCompactOnly = intent?.getBooleanExtra(EXTRA_COMPACT_INCOMING_ONLY, false) == true
+        val tappedIncomingNotification =
+            intent?.action == ACTION_OPEN_INCOMING_FROM_NOTIFICATION ||
+                intent?.getBooleanExtra(EXTRA_USER_TAPPED_INCOMING_NOTIFICATION, false) == true
+        val isLegitimateFullScreenAlert = intent?.action == ACTION_SYSTEM_FULL_SCREEN_ALERT
+        allowIncomingFullScreenPresentation =
+            tappedIncomingNotification || isLegitimateFullScreenAlert
 
         if (!isCurrentlyRinging && currentCall != null) {
             // Whenever a call is active, dialing, connecting, or holding, always present full-screen ActiveCallScreen
+            allowIncomingFullScreenPresentation = false
             forceFullActiveUi = true
             compactIncomingOnly = false
             configureFullScreenCallWindow()
+            return
+        }
+
+        if (isCurrentlyRinging && !allowIncomingFullScreenPresentation) {
+            dismissWithoutAnimation()
             return
         }
 
@@ -294,7 +388,7 @@ class InCallActivity : ComponentActivity() {
             return
         }
 
-        // Default for all incoming and outgoing calls: Full-Screen Call UI
+        // Default for all legitimate incoming full-screen alerts, notification taps, and active calls
         CallStateManager.setIncomingPresentationMode(IncomingCallPresentationMode.FULL_SCREEN)
         forceFullActiveUi = true
         compactIncomingOnly = false
@@ -350,7 +444,20 @@ class InCallActivity : ComponentActivity() {
         lastResumedElapsedMs = 0L
         CallStateManager.setInCallActivityVisible(false, activityInstanceToken)
         finish()
-        overridePendingTransition(0, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            overridePendingTransition(0, 0)
+        }
+    }
+
+    private fun refreshKeyguardState() {
+        isKeyguardLockedState = try {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            km?.isKeyguardLocked == true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -358,11 +465,13 @@ class InCallActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            )
         }
-        window.addFlags(
-            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        )
     }
 }

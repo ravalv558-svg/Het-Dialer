@@ -37,6 +37,7 @@ data class CallLogItem(
     val geocodedLocation: String?,
     val simLabel: String?,
     val phoneAccountId: String?,
+    val phoneAccountComponentName: String? = null,
     val photoUri: String? = null,
     val isBlockedOrSpam: Boolean = false
 ) {
@@ -88,7 +89,8 @@ data class ContactItem(
     val groupIds: List<Long> = emptyList(),
     val groupNames: List<String> = emptyList(),
     val lastUpdatedTimestamp: Long = 0L,
-    val timesContacted: Int = 0
+    val timesContacted: Int = 0,
+    val customRingtoneUri: String? = null
 ) {
     val subtitle: String?
         get() = when {
@@ -118,13 +120,78 @@ data class ContactItem(
         get() = phones.firstOrNull { it.isDefault }?.number ?: phones.firstOrNull()?.number
 }
 
+enum class OutgoingSimPreferenceMode(val label: String) {
+    SYSTEM_DEFAULT("System Default"),
+    ASK_EVERY_TIME("Ask Every Time"),
+    SIM_1("SIM 1"),
+    SIM_2("SIM 2")
+}
+
+data class OutgoingSimPreference(
+    val mode: OutgoingSimPreferenceMode = OutgoingSimPreferenceMode.SYSTEM_DEFAULT,
+    val preferredAccountId: String? = null,
+    val preferredSubscriptionId: Int? = null
+)
+
 data class SimAccountInfo(
     val handle: PhoneAccountHandle,
     val label: String,
     val slotIndex: Int,
     val carrierName: String,
-    val isHdCapable: Boolean = false
-)
+    val isHdCapable: Boolean = false,
+    val subscriptionId: Int? = null,
+    val phoneNumber: String? = null,
+    val isEmbedded: Boolean = false,
+    val accountId: String = handle.id.orEmpty(),
+    val componentNameFlat: String = handle.componentName.flattenToString(),
+    val isSystemDefaultOutgoing: Boolean = false
+) {
+    val slotDisplayLabel: String
+        get() = when {
+            slotIndex > 0 && isEmbedded -> "SIM $slotIndex (eSIM)"
+            slotIndex > 0 -> "SIM $slotIndex"
+            isEmbedded -> "eSIM"
+            else -> label.takeIf { it.isNotBlank() } ?: "SIM"
+        }
+
+    val primaryDisplayName: String
+        get() = label.takeIf { it.isNotBlank() }
+            ?: carrierName.takeIf { it.isNotBlank() }
+            ?: slotDisplayLabel
+
+    val shortBadgeLabel: String
+        get() {
+            val baseSlot = slotDisplayLabel
+            val cleanCarrier = carrierName.trim()
+            return if (cleanCarrier.isNotEmpty() && !cleanCarrier.equals(baseSlot, ignoreCase = true)) {
+                "$baseSlot · $cleanCarrier"
+            } else {
+                baseSlot
+            }
+        }
+}
+
+data class SpeedDialEntry(
+    val digit: Int,
+    val phoneNumber: String,
+    val contactName: String = "",
+    val contactId: Long? = null,
+    val photoUri: String? = null
+) {
+    val displayLabel: String
+        get() = contactName.trim().ifBlank { phoneNumber.trim() }
+
+    val shortDialPadLabel: String
+        get() {
+            val base = contactName.trim()
+            if (base.isNotEmpty()) {
+                val firstWord = base.split(Regex("\\s+")).firstOrNull().orEmpty()
+                return if (firstWord.length > 7) firstWord.take(6) + "…" else firstWord
+            }
+            val cleaned = phoneNumber.trim()
+            return if (cleaned.length > 7) cleaned.takeLast(4) else cleaned
+        }
+}
 
 data class ContactFormData(
     val contactId: Long? = null,
@@ -141,7 +208,8 @@ data class ContactFormData(
     val address: String = "",
     val notes: String = "",
     val photoUri: String? = null,
-    val photoBytes: ByteArray? = null
+    val photoBytes: ByteArray? = null,
+    val customRingtoneUri: String? = null
 )
 
 data class DeletedContactEntry(
@@ -241,7 +309,10 @@ data class ActiveCallUiState(
     val spamWarningLabel: String? = null,
     val isNearEar: Boolean = false,
     val isRecordingActive: Boolean = false,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val customRingtoneUri: String? = null,
+    val simLabel: String? = null,
+    val phoneAccountId: String? = null
 ) {
     val isRinging: Boolean
         get() = state == Call.STATE_RINGING

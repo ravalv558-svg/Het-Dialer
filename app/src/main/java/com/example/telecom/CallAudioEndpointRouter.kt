@@ -231,50 +231,20 @@ class CallAudioEndpointRouter(
         val newRoute = audioState.route
         val newMask = audioState.supportedRouteMask
 
-        // Extract connected Bluetooth devices from CallAudioState on API 26+
+        // Extract connected Bluetooth devices from CallAudioState on API 28+ (Android 9+).
+        // CallAudioState.supportedBluetoothDevices and activeBluetoothDevice were introduced in API 28;
+        // on Android 7-8 (API 24-27) fall back safely to ROUTE_BLUETOOTH mask + AudioManager device name.
         val btSupportedInMask = (newMask and CallAudioState.ROUTE_BLUETOOTH) != 0
         connectedBluetoothDevicesById.clear()
         connectedBluetoothNamesById.clear()
 
-        if (btSupportedInMask && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                val supportedBt = audioState.supportedBluetoothDevices.orEmpty()
-                for (btDevice in supportedBt) {
-                    val address = try {
-                        btDevice.address
-                    } catch (_: SecurityException) {
-                        null
-                    }
-                    val id = bluetoothEndpointId(address)
-                    connectedBluetoothDevicesById[id] = btDevice
-                    val resolvedName = resolveBluetoothDeviceName(context, btDevice)
-                    connectedBluetoothNamesById[id] = resolvedName
-                }
-
-                val activeBt = try {
-                    audioState.activeBluetoothDevice
-                } catch (_: Throwable) {
-                    null
-                }
-                if (activeBt != null) {
-                    val activeAddr = try {
-                        activeBt.address
-                    } catch (_: SecurityException) {
-                        null
-                    }
-                    val activeId = bluetoothEndpointId(activeAddr)
-                    connectedBluetoothDevicesById[activeId] = activeBt
-                    connectedBluetoothNamesById[activeId] = resolveBluetoothDeviceName(context, activeBt)
-                    activeBluetoothEndpointId = activeId
-                } else if (activeBluetoothEndpointId == null ||
-                    !connectedBluetoothDevicesById.containsKey(activeBluetoothEndpointId)
-                ) {
-                    activeBluetoothEndpointId = connectedBluetoothDevicesById.keys.firstOrNull()
-                        ?: ID_BLUETOOTH_DEFAULT
-                }
-            } catch (_: Throwable) {
+        if (btSupportedInMask) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                extractBluetoothDevicesApi28(context, audioState)
+            } else {
+                activeBluetoothEndpointId = ID_BLUETOOTH_DEFAULT
             }
-        } else if (!btSupportedInMask) {
+        } else {
             // Never assume a Bluetooth device is still available if ROUTE_BLUETOOTH is no longer in supportedRouteMask
             activeBluetoothEndpointId = null
         }
@@ -321,6 +291,50 @@ class CallAudioEndpointRouter(
         }
 
         recomputeAndPublish()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    @Suppress("DEPRECATION")
+    private fun extractBluetoothDevicesApi28(context: Context?, audioState: CallAudioState) {
+        try {
+            val supportedBt = audioState.supportedBluetoothDevices.orEmpty()
+            for (btDevice in supportedBt) {
+                val address = try {
+                    btDevice.address
+                } catch (_: SecurityException) {
+                    null
+                }
+                val id = bluetoothEndpointId(address)
+                connectedBluetoothDevicesById[id] = btDevice
+                connectedBluetoothNamesById[id] = resolveBluetoothDeviceName(context, btDevice)
+            }
+
+            val activeBt = try {
+                audioState.activeBluetoothDevice
+            } catch (_: Throwable) {
+                null
+            }
+            if (activeBt != null) {
+                val activeAddr = try {
+                    activeBt.address
+                } catch (_: SecurityException) {
+                    null
+                }
+                val activeId = bluetoothEndpointId(activeAddr)
+                connectedBluetoothDevicesById[activeId] = activeBt
+                connectedBluetoothNamesById[activeId] = resolveBluetoothDeviceName(context, activeBt)
+                activeBluetoothEndpointId = activeId
+            } else if (activeBluetoothEndpointId == null ||
+                !connectedBluetoothDevicesById.containsKey(activeBluetoothEndpointId)
+            ) {
+                activeBluetoothEndpointId = connectedBluetoothDevicesById.keys.firstOrNull()
+                    ?: ID_BLUETOOTH_DEFAULT
+            }
+        } catch (_: Throwable) {
+            if (activeBluetoothEndpointId == null) {
+                activeBluetoothEndpointId = ID_BLUETOOTH_DEFAULT
+            }
+        }
     }
 
     /**

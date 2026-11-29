@@ -23,9 +23,11 @@ import com.example.model.BuiltInPersonalizationPresets
 import com.example.model.ButtonShapeStyle
 import com.example.model.PersonalizationConfig
 import com.example.model.SavedCustomTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -48,6 +50,7 @@ object PersonalizationManager {
 
     @Volatile
     private var isInitialized = false
+    private val persistenceLock = Any()
 
     private val _appliedConfig = MutableStateFlow(PersonalizationConfig())
     val appliedConfig: StateFlow<PersonalizationConfig> = _appliedConfig.asStateFlow()
@@ -60,7 +63,7 @@ object PersonalizationManager {
 
     fun ensureInitialized(context: Context): PersonalizationConfig {
         if (!isInitialized) {
-            synchronized(this) {
+            synchronized(persistenceLock) {
                 if (!isInitialized) {
                     reloadFromStorage(context.applicationContext)
                 }
@@ -68,6 +71,11 @@ object PersonalizationManager {
         }
         return _appliedConfig.value
     }
+
+    suspend fun ensureInitializedAsync(context: Context): PersonalizationConfig =
+        withContext(Dispatchers.IO) {
+            ensureInitialized(context)
+        }
 
     /**
      * Reloads persisted applied config and saved themes from SharedPreferences.
@@ -92,17 +100,29 @@ object PersonalizationManager {
             PersonalizationConfig(themeMode = legacyMode)
         }
 
-        // Validate custom background file URI if set
-        val customUri = loadedConfig.homeDialer.customBackgroundPhotoUri
-        if (loadedConfig.homeDialer.backgroundStyle == AppBackgroundStyle.CUSTOM_PHOTO &&
-            (customUri.isBlank() || !CallScreenWallpaperManager.isMediaUriAccessible(appContext, customUri))
-        ) {
-            loadedConfig = loadedConfig.copy(
-                homeDialer = loadedConfig.homeDialer.copy(
-                    backgroundStyle = AppBackgroundStyle.THEME_SOLID,
-                    customBackgroundPhotoUri = ""
+        // Validate custom background file URI if set (and safely re-base after device-to-device restore)
+        val storedCustomUri = loadedConfig.homeDialer.customBackgroundPhotoUri
+        val customUri = CallScreenWallpaperManager.resolveRestorableLocalMediaUri(
+            context = appContext,
+            rawUri = storedCustomUri,
+            expectedDirName = STUDIO_BG_DIR
+        )
+        if (loadedConfig.homeDialer.backgroundStyle == AppBackgroundStyle.CUSTOM_PHOTO) {
+            if (customUri.isBlank() || !CallScreenWallpaperManager.isMediaUriAccessible(appContext, customUri)) {
+                loadedConfig = loadedConfig.copy(
+                    homeDialer = loadedConfig.homeDialer.copy(
+                        backgroundStyle = AppBackgroundStyle.THEME_SOLID,
+                        customBackgroundPhotoUri = ""
+                    )
                 )
-            )
+            } else if (customUri != storedCustomUri) {
+                loadedConfig = loadedConfig.copy(
+                    homeDialer = loadedConfig.homeDialer.copy(
+                        customBackgroundPhotoUri = customUri
+                    )
+                )
+                prefs.edit().putString(KEY_APPLIED_CONFIG, loadedConfig.sanitize().toJson().toString()).apply()
+            }
         }
 
         val loadedSavedThemes = SavedCustomTheme.listFromJsonString(
@@ -125,39 +145,78 @@ object PersonalizationManager {
         _draftConfig.value = transform(_draftConfig.value).sanitize()
     }
 
-    fun updateThemeModeEverywhere(context: Context, mode: AppThemeMode): PersonalizationConfig {
-        ensureInitialized(context)
-        val updatedDraft = _draftConfig.value.copy(themeMode = mode)
-        _draftConfig.value = updatedDraft
-        val updatedApplied = _appliedConfig.value.copy(themeMode = mode)
-        return applyEverywhere(context, updatedApplied)
+    fun updateThemeModeEverywhere(context: Context, mode: AppThemeMode): PersonalizationConfig =
+        synchronized(persistenceLock) {
+            ensureInitialized(context)
+            val updatedDraft = _draftConfig.value.copy(themeMode = mode)
+            _draftConfig.value = updatedDraft
+            val updatedApplied = _appliedConfig.value.copy(themeMode = mode)
+            applyEverywhere(context, updatedApplied)
+        }
+
+    suspend fun updateThemeModeEverywhereAsync(
+        context: Context,
+        mode: AppThemeMode
+    ): PersonalizationConfig = withContext(Dispatchers.IO) {
+        updateThemeModeEverywhere(context, mode)
     }
 
     /**
-     * Persists and applies the given [config] across all supported HET Phone screens
+     * Persists and applies the given [config] across all supported HET Dialer screens
      * (`MainActivity`, `InCallActivity`, `CallsTabScreen`, `ContactsTabScreen`, `SettingsScreen`, etc.).
      */
     fun applyEverywhere(
         context: Context,
         config: PersonalizationConfig = _draftConfig.value
-    ): PersonalizationConfig {
+    ): PersonalizationConfig = synchronized(persistenceLock) {
         val appContext = context.applicationContext
         val sanitized = config.sanitize()
 
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_APPLIED_CONFIG, sanitized.toJson().toString())
-            .commit()
+            .apply()
 
         appContext.getSharedPreferences(LEGACY_DIALER_PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(LEGACY_THEME_MODE_KEY, sanitized.themeMode.name)
-            .commit()
+            .apply()
 
         _appliedConfig.value = sanitized
         _draftConfig.value = sanitized
         isInitialized = true
-        return sanitized
+        cleanupObsoleteStudioBackgroundFiles(appContext)
+        sanitized
+    }
+
+    suspend fun applyEverywhereAsync(
+        context: Context,
+        config: PersonalizationConfig = _draftConfig.value
+    ): PersonalizationConfig {
+        val appContext = context.applicationContext
+        val sanitized = config.sanitize()
+        val serializedJson = withContext(Dispatchers.Default) {
+            sanitized.toJson().toString()
+        }
+        return withContext(Dispatchers.IO) {
+            synchronized(persistenceLock) {
+                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_APPLIED_CONFIG, serializedJson)
+                    .apply()
+
+                appContext.getSharedPreferences(LEGACY_DIALER_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(LEGACY_THEME_MODE_KEY, sanitized.themeMode.name)
+                    .apply()
+
+                _appliedConfig.value = sanitized
+                _draftConfig.value = sanitized
+                isInitialized = true
+                cleanupObsoleteStudioBackgroundFiles(appContext)
+                sanitized
+            }
+        }
     }
 
     /**
@@ -167,9 +226,15 @@ object PersonalizationManager {
     fun resetToDefault(context: Context): PersonalizationConfig {
         val appContext = context.applicationContext
         val defaultConfig = PersonalizationConfig()
+        val applied = applyEverywhere(appContext, defaultConfig)
         CallScreenWallpaperManager.resetToDefault(appContext)
-        return applyEverywhere(appContext, defaultConfig)
+        return applied
     }
+
+    suspend fun resetToDefaultAsync(context: Context): PersonalizationConfig =
+        withContext(Dispatchers.IO) {
+            resetToDefault(context)
+        }
 
     /**
      * Saves the provided [config] as a named custom theme in persistent storage.
@@ -178,10 +243,10 @@ object PersonalizationManager {
         context: Context,
         themeName: String,
         config: PersonalizationConfig = _draftConfig.value
-    ): Result<SavedCustomTheme> {
+    ): Result<SavedCustomTheme> = synchronized(persistenceLock) {
         val trimmed = themeName.trim()
         if (trimmed.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Please enter a valid theme name."))
+            return@synchronized Result.failure(IllegalArgumentException("Please enter a valid theme name."))
         }
         val appContext = context.applicationContext
         ensureInitialized(appContext)
@@ -205,66 +270,96 @@ object PersonalizationManager {
         persistSavedThemesList(appContext, nextList)
         _savedThemes.value = nextList
         _draftConfig.value = resolvedConfig
-        return Result.success(entry)
+        Result.success(entry)
     }
 
-    fun renameCustomTheme(context: Context, themeId: String, newName: String): Result<SavedCustomTheme> {
-        val trimmed = newName.trim()
-        if (trimmed.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Theme name cannot be empty."))
-        }
-        val appContext = context.applicationContext
-        ensureInitialized(appContext)
-
-        val currentList = _savedThemes.value
-        val existing = currentList.firstOrNull { it.id == themeId }
-            ?: return Result.failure(IllegalArgumentException("Saved theme not found."))
-
-        val updatedEntry = existing.copy(
-            name = trimmed,
-            updatedAt = System.currentTimeMillis(),
-            config = existing.config.copy(activeThemeName = trimmed)
-        )
-        val nextList = currentList.map { if (it.id == themeId) updatedEntry else it }
-        persistSavedThemesList(appContext, nextList)
-        _savedThemes.value = nextList
-
-        if (_appliedConfig.value.activeThemeId == themeId) {
-            applyEverywhere(appContext, _appliedConfig.value.copy(activeThemeName = trimmed))
-        }
-        if (_draftConfig.value.activeThemeId == themeId) {
-            _draftConfig.value = _draftConfig.value.copy(activeThemeName = trimmed)
-        }
-        return Result.success(updatedEntry)
+    suspend fun saveCustomThemeAsync(
+        context: Context,
+        themeName: String,
+        config: PersonalizationConfig = _draftConfig.value
+    ): Result<SavedCustomTheme> = withContext(Dispatchers.IO) {
+        saveCustomTheme(context, themeName, config)
     }
 
-    fun deleteCustomTheme(context: Context, themeId: String): Boolean {
+    fun renameCustomTheme(context: Context, themeId: String, newName: String): Result<SavedCustomTheme> =
+        synchronized(persistenceLock) {
+            val trimmed = newName.trim()
+            if (trimmed.isEmpty()) {
+                return@synchronized Result.failure(IllegalArgumentException("Theme name cannot be empty."))
+            }
+            val appContext = context.applicationContext
+            ensureInitialized(appContext)
+
+            val currentList = _savedThemes.value
+            val existing = currentList.firstOrNull { it.id == themeId }
+                ?: return@synchronized Result.failure(IllegalArgumentException("Saved theme not found."))
+
+            val updatedEntry = existing.copy(
+                name = trimmed,
+                updatedAt = System.currentTimeMillis(),
+                config = existing.config.copy(activeThemeName = trimmed)
+            )
+            val nextList = currentList.map { if (it.id == themeId) updatedEntry else it }
+            persistSavedThemesList(appContext, nextList)
+            _savedThemes.value = nextList
+
+            if (_appliedConfig.value.activeThemeId == themeId) {
+                applyEverywhere(appContext, _appliedConfig.value.copy(activeThemeName = trimmed))
+            }
+            if (_draftConfig.value.activeThemeId == themeId) {
+                _draftConfig.value = _draftConfig.value.copy(activeThemeName = trimmed)
+            }
+            Result.success(updatedEntry)
+        }
+
+    suspend fun renameCustomThemeAsync(
+        context: Context,
+        themeId: String,
+        newName: String
+    ): Result<SavedCustomTheme> = withContext(Dispatchers.IO) {
+        renameCustomTheme(context, themeId, newName)
+    }
+
+    fun deleteCustomTheme(context: Context, themeId: String): Boolean = synchronized(persistenceLock) {
         val appContext = context.applicationContext
         ensureInitialized(appContext)
         val currentList = _savedThemes.value
         val nextList = currentList.filterNot { it.id == themeId }
-        if (nextList.size == currentList.size) return false
+        if (nextList.size == currentList.size) return@synchronized false
 
         persistSavedThemesList(appContext, nextList)
         _savedThemes.value = nextList
-        return true
+        true
     }
 
-    fun applySavedOrPresetTheme(context: Context, themeId: String): Result<PersonalizationConfig> {
-        val appContext = context.applicationContext
-        ensureInitialized(appContext)
-        val target = _savedThemes.value.firstOrNull { it.id == themeId }
-            ?: BuiltInPersonalizationPresets.all.firstOrNull { it.id == themeId }
-            ?: return Result.failure(IllegalArgumentException("Theme not found."))
+    suspend fun deleteCustomThemeAsync(context: Context, themeId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            deleteCustomTheme(context, themeId)
+        }
 
-        val applied = applyEverywhere(
-            appContext,
-            target.config.copy(
-                activeThemeId = target.id,
-                activeThemeName = target.name
+    fun applySavedOrPresetTheme(context: Context, themeId: String): Result<PersonalizationConfig> =
+        synchronized(persistenceLock) {
+            val appContext = context.applicationContext
+            ensureInitialized(appContext)
+            val target = _savedThemes.value.firstOrNull { it.id == themeId }
+                ?: BuiltInPersonalizationPresets.all.firstOrNull { it.id == themeId }
+                ?: return@synchronized Result.failure(IllegalArgumentException("Theme not found."))
+
+            val applied = applyEverywhere(
+                appContext,
+                target.config.copy(
+                    activeThemeId = target.id,
+                    activeThemeName = target.name
+                )
             )
-        )
-        return Result.success(applied)
+            Result.success(applied)
+        }
+
+    suspend fun applySavedOrPresetThemeAsync(
+        context: Context,
+        themeId: String
+    ): Result<PersonalizationConfig> = withContext(Dispatchers.IO) {
+        applySavedOrPresetTheme(context, themeId)
     }
 
     fun previewSavedOrPresetTheme(theme: SavedCustomTheme) {
@@ -278,11 +373,60 @@ object PersonalizationManager {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_SAVED_THEMES, SavedCustomTheme.listToJsonString(themes))
-            .commit()
+            .apply()
     }
 
+    fun cleanupObsoleteStudioBackgroundFiles(
+        context: Context,
+        additionalProtectedUris: Set<String> = emptySet()
+    ): Int {
+        val appContext = context.applicationContext
+        val dir = File(appContext.filesDir, STUDIO_BG_DIR)
+        if (!dir.exists() || !dir.isDirectory) return 0
+
+        val protectedPaths = buildSet {
+            fun addIfFileUri(raw: String?) {
+                if (raw.isNullOrBlank()) return
+                runCatching {
+                    val uri = Uri.parse(raw.trim())
+                    if (uri.scheme.equals("file", ignoreCase = true)) {
+                        uri.path?.let { path ->
+                            val f = File(path)
+                            add(runCatching { f.canonicalPath }.getOrElse { f.absolutePath })
+                        }
+                    }
+                }
+            }
+            addIfFileUri(_appliedConfig.value.homeDialer.customBackgroundPhotoUri)
+            addIfFileUri(_draftConfig.value.homeDialer.customBackgroundPhotoUri)
+            addIfFileUri(CallScreenWallpaperManager.appliedConfig.value.mediaUri)
+            for (theme in _savedThemes.value) {
+                addIfFileUri(theme.config.homeDialer.customBackgroundPhotoUri)
+            }
+            for (extra in additionalProtectedUris) {
+                addIfFileUri(extra)
+            }
+        }
+
+        var deleted = 0
+        for (file in dir.listFiles().orEmpty()) {
+            if (!file.isFile) continue
+            val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+            if (canonical !in protectedPaths && runCatching { file.delete() }.getOrDefault(false)) {
+                deleted++
+            }
+        }
+        return deleted
+    }
+
+    suspend fun importAppBackgroundPhotoUriAsync(context: Context, sourceUri: Uri): Result<String> =
+        withContext(Dispatchers.IO) {
+            importAppBackgroundPhotoUri(context, sourceUri)
+        }
+
     /**
-     * Copies a picked photo from Photo Picker into app-private storage so app/dialer backgrounds persist reliably.
+     * Copies a picked photo from Photo Picker into app-private storage under a unique filename
+     * so draft previews never clobber currently applied app backgrounds.
      */
     fun importAppBackgroundPhotoUri(context: Context, sourceUri: Uri): Result<String> {
         val appContext = context.applicationContext
@@ -310,7 +454,8 @@ object PersonalizationManager {
 
         return try {
             val dir = File(appContext.filesDir, STUDIO_BG_DIR).apply { mkdirs() }
-            val targetFile = File(dir, "studio_app_bg.$ext")
+            val uniqueSuffix = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+            val targetFile = File(dir, "studio_app_bg_$uniqueSuffix.$ext")
             val copied = appContext.contentResolver.openInputStream(sourceUri)?.use { input ->
                 FileOutputStream(targetFile).use { output -> input.copyTo(output) }
             } ?: 0L
@@ -324,7 +469,12 @@ object PersonalizationManager {
                 }
                 Result.success(Uri.fromFile(targetFile).toString())
             } else {
-                Result.success(sourceUri.toString())
+                if (targetFile.exists()) targetFile.delete()
+                if (CallScreenWallpaperManager.isMediaUriAccessible(appContext, sourceUri.toString())) {
+                    Result.success(sourceUri.toString())
+                } else {
+                    Result.failure(IllegalArgumentException("Unable to read selected background image."))
+                }
             }
         } catch (e: Exception) {
             Result.failure(IllegalArgumentException(e.localizedMessage ?: "Failed to import background image."))

@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -47,11 +49,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Message
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Star
@@ -77,9 +81,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -114,6 +120,13 @@ import com.example.model.CallLogItem
 import com.example.model.ContactHeaderStyle
 import com.example.model.ContactItem
 import com.example.model.PhoneNumberEntry
+import com.example.model.RingtoneOption
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.telecom.CallRecordingManager
+import com.example.telecom.CallSettingsController
+import com.example.telecom.CallStateManager
+import com.example.telecom.SavedCallRecording
+import com.example.telecom.WhatsAppIntegrationHelper
 import com.example.ui.components.CallDirectionArrowIcon
 import com.example.ui.components.ContactCircleAvatar
 import com.example.ui.components.HdBadge
@@ -124,17 +137,20 @@ import com.example.ui.theme.ColorOsRed
 import com.example.ui.theme.ColorOsStarGold
 import com.example.ui.theme.ColorOsWhite
 import com.example.ui.theme.LocalPersonalizationConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 // HET Phone Smart Contact Profile 3D Palette
-private val HetAbyssBlue = Color(0xFF021024)
-private val HetOceanBlue = Color(0xFF052659)
-private val HetSteelBlue = Color(0xFF5483B3)
-private val HetSkyBlue = Color(0xFF7DA0CA)
-private val HetIceBlue = Color(0xFFC1E8FF)
+internal val HetAbyssBlue = Color(0xFF021024)
+internal val HetOceanBlue = Color(0xFF052659)
+internal val HetSteelBlue = Color(0xFF5483B3)
+internal val HetSkyBlue = Color(0xFF7DA0CA)
+internal val HetIceBlue = Color(0xFFC1E8FF)
 
 /**
  * Smart Contact Profile 3D:
@@ -151,15 +167,20 @@ fun ContactDetailScreen(
     contactCallLogs: List<CallLogItem>,
     isSavedContact: Boolean,
     isBlockedNumber: Boolean = false,
+    isPhoneBlocked: ((String) -> Boolean)? = null,
     onBack: () -> Unit,
     onPlaceCall: (String) -> Unit,
     onSendSms: (String) -> Unit,
     onStartVideoCall: (String, (String) -> Unit) -> Unit,
+    onStartMeetVideoCall: ((String, (String) -> Unit) -> Unit)? = null,
+    onStartCarrierVideoCall: ((String, (String) -> Unit) -> Unit)? = null,
     onToggleFavorite: () -> Unit,
     onEditContact: () -> Unit,
     onSetDefaultNumber: (Long) -> Unit,
     onToggleBlockNumber: (String) -> Unit = {},
     onDeleteContact: () -> Unit,
+    ringtones: List<RingtoneOption> = emptyList(),
+    onUpdateContactRingtone: (ContactItem, String?, String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -169,10 +190,120 @@ fun ContactDetailScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var showAllCallLogs by remember { mutableStateOf(false) }
+    var showAllRecordingsScreen by remember(contact.id) { mutableStateOf(false) }
+    var recordingPendingDelete by remember(contact.id) { mutableStateOf<SavedCallRecording?>(null) }
+    var didStartRecordingPlaybackHere by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showRingtonePickerDialog by remember { mutableStateOf(false) }
+    var activePreviewRingtone by remember { mutableStateOf<Ringtone?>(null) }
+    var pendingCountryCodeForVideo by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var countryCodeInput by remember { mutableStateOf("") }
+    var countryCodeError by remember { mutableStateOf<String?>(null) }
 
-    val primaryNumber = contact.primaryPhone.orEmpty()
+    val recordingSession by CallRecordingManager.sessionState.collectAsStateWithLifecycle()
+    LaunchedEffect(context) {
+        CallRecordingManager.ensureInitializedAsync(context)
+    }
+
+    val contactRecordings = remember(contact, recordingSession.savedRecordings) {
+        CallRecordingManager.filterRecordingsForContact(
+            contact = contact,
+            recordings = recordingSession.savedRecordings
+        )
+    }
+
+    val unavailableRecordingIds by produceState(
+        initialValue = emptySet<String>(),
+        key1 = contactRecordings
+    ) {
+        value = withContext(Dispatchers.IO) {
+            contactRecordings.mapNotNull { rec ->
+                val isReadable = try {
+                    val file = File(rec.filePath)
+                    file.isFile && file.canRead() && file.length() > 0L
+                } catch (_: Throwable) {
+                    false
+                }
+                if (isReadable) null else rec.id
+            }.toSet()
+        }
+    }
+
+    val onToggleRecordingPlay: (SavedCallRecording) -> Unit = { recording ->
+        didStartRecordingPlaybackHere = true
+        CallRecordingManager.togglePlayback(recording)
+        val latestState = CallRecordingManager.sessionState.value
+        val feedback = latestState.lastErrorOrRestrictionMessage
+            ?.takeIf { it.isNotBlank() }
+            ?: latestState.playbackWarningMessage?.takeIf { it.isNotBlank() }
+        if (feedback != null) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar(feedback)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try {
+                activePreviewRingtone?.stop()
+            } catch (_: Throwable) {
+            }
+            if (didStartRecordingPlaybackHere) {
+                try {
+                    CallRecordingManager.stopPlayback()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    val ringtonePreviewVersion = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    val resolvedRingtoneTitle by produceState(
+        initialValue = run {
+            val currentUri = contact.customRingtoneUri?.trim().orEmpty()
+            when {
+                currentUri.isEmpty() -> "Follow system"
+                else -> ringtones.firstOrNull { it.uriString == currentUri }?.title ?: "Custom ringtone"
+            }
+        },
+        key1 = contact.customRingtoneUri,
+        key2 = ringtones,
+        key3 = context
+    ) {
+        val currentUri = contact.customRingtoneUri?.trim().orEmpty()
+        if (currentUri.isEmpty()) {
+            value = "Follow system"
+            return@produceState
+        }
+        val cachedMatch = ringtones.firstOrNull { it.uriString == currentUri }?.title
+        if (!cachedMatch.isNullOrBlank()) {
+            value = cachedMatch
+            return@produceState
+        }
+        value = CallSettingsController.resolveRingtoneTitleAsync(context, currentUri) ?: "Custom ringtone"
+    }
+
+    val primaryPhoneEntry = remember(contact.phones) {
+        contact.phones.firstOrNull { it.isDefault } ?: contact.phones.firstOrNull()
+    }
+    val primaryNumber = primaryPhoneEntry?.number.orEmpty()
+    val checkPhoneBlocked: (String) -> Boolean = { number ->
+        isPhoneBlocked?.invoke(number) ?: (isBlockedNumber && number == primaryNumber)
+    }
+    val isEntireContactBlocked = if (contact.phones.isNotEmpty()) {
+        contact.phones.all { checkPhoneBlocked(it.number) }
+    } else {
+        isBlockedNumber
+    }
+    val contactCountryMetadata = remember(primaryPhoneEntry, contact.address, contactCallLogs) {
+        WhatsAppIntegrationHelper.CountryMetadata(
+            locationLabel = primaryPhoneEntry?.location,
+            address = contact.address.takeIf { it.isNotBlank() },
+            callLogLocation = contactCallLogs.firstOrNull { !it.geocodedLocation.isNullOrBlank() }?.geocodedLocation
+        )
+    }
     val displayedLogs = remember(contactCallLogs, showAllCallLogs) {
         if (showAllCallLogs) contactCallLogs else contactCallLogs.take(3)
     }
@@ -206,12 +337,46 @@ fun ContactDetailScreen(
         }
     }
 
+    val customBackdropPhotoUri = if (personalization.homeDialer.backgroundStyle == AppBackgroundStyle.CUSTOM_PHOTO) {
+        personalization.homeDialer.customBackgroundPhotoUri
+    } else {
+        ""
+    }
+
+    if (showAllRecordingsScreen) {
+        ContactAllRecordingsScreen(
+            contact = contact,
+            recordings = contactRecordings,
+            recordingSession = recordingSession,
+            unavailableRecordingIds = unavailableRecordingIds,
+            customPhotoUri = customBackdropPhotoUri,
+            reducedMotion = reducedMotion,
+            cardRadius = cardRadius,
+            snackbarHostState = snackbarHostState,
+            onBack = { showAllRecordingsScreen = false },
+            onTogglePlay = onToggleRecordingPlay,
+            onRequestDelete = { recordingPendingDelete = it },
+            modifier = modifier
+        )
+        recordingPendingDelete?.let { pendingRec ->
+            DeleteContactRecordingConfirmDialog(
+                recording = pendingRec,
+                onConfirmDelete = {
+                    val idToDelete = pendingRec.id
+                    recordingPendingDelete = null
+                    coroutineScope.launch {
+                        CallRecordingManager.deleteRecordingAsync(context, idToDelete)
+                        snackbarHostState.showSnackbar("Recording deleted")
+                    }
+                },
+                onDismiss = { recordingPendingDelete = null }
+            )
+        }
+        return
+    }
+
     SmartProfile3DBackdrop(
-        customPhotoUri = if (personalization.homeDialer.backgroundStyle == AppBackgroundStyle.CUSTOM_PHOTO) {
-            personalization.homeDialer.customBackgroundPhotoUri
-        } else {
-            ""
-        },
+        customPhotoUri = customBackdropPhotoUri,
         reducedMotion = reducedMotion,
         modifier = modifier.fillMaxSize()
     ) {
@@ -252,15 +417,17 @@ fun ContactDetailScreen(
                                 onClick = onBack,
                                 testTag = "contact_detail_back_button"
                             )
-                            if (isBlockedNumber) {
+                            if (isEntireContactBlocked) {
                                 Surface(
                                     color = ColorOsRed.copy(alpha = 0.20f),
                                     shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.border(
-                                        width = 1.dp,
-                                        color = ColorOsRed.copy(alpha = 0.48f),
-                                        shape = RoundedCornerShape(14.dp)
-                                    )
+                                    modifier = Modifier
+                                        .border(
+                                            width = 1.dp,
+                                            color = ColorOsRed.copy(alpha = 0.48f),
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                        .testTag("contact_detail_blocked_badge")
                                 ) {
                                     Text(
                                         text = "Blocked",
@@ -342,19 +509,41 @@ fun ContactDetailScreen(
                                                 }
                                             }
                                         )
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    if (isBlockedNumber) "Unblock number" else "Block number",
-                                                    color = ColorOsWhite,
-                                                    fontSize = 15.sp
+                                        if (contact.phones.size <= 1) {
+                                            val primaryBlocked = checkPhoneBlocked(primaryNumber)
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        if (primaryBlocked) "Unblock number" else "Block number",
+                                                        color = ColorOsWhite,
+                                                        fontSize = 15.sp
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showMoreMenu = false
+                                                    onToggleBlockNumber(primaryNumber)
+                                                },
+                                                modifier = Modifier.testTag("contact_menu_toggle_block_$primaryNumber")
+                                            )
+                                        } else {
+                                            contact.phones.forEach { phone ->
+                                                val phoneBlocked = checkPhoneBlocked(phone.number)
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            if (phoneBlocked) "Unblock ${phone.number}" else "Block ${phone.number}",
+                                                            color = ColorOsWhite,
+                                                            fontSize = 15.sp
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showMoreMenu = false
+                                                        onToggleBlockNumber(phone.number)
+                                                    },
+                                                    modifier = Modifier.testTag("contact_menu_toggle_block_${phone.number}")
                                                 )
-                                            },
-                                            onClick = {
-                                                showMoreMenu = false
-                                                onToggleBlockNumber(primaryNumber)
                                             }
-                                        )
+                                        }
                                     }
                                     if (isSavedContact && contact.phones.size > 1) {
                                         contact.phones.forEach { phone ->
@@ -484,11 +673,21 @@ fun ContactDetailScreen(
                                 microInteractions = personalization.animations.microInteractionsEnabled && !reducedMotion,
                                 onClick = {
                                     if (primaryNumber.isNotBlank()) {
-                                        onStartVideoCall(primaryNumber) { msg ->
-                                            coroutineScope.launch {
-                                                snackbarHostState.showSnackbar(msg)
+                                        launchWhatsAppOrFallback(
+                                            context = context,
+                                            number = primaryNumber,
+                                            forVideoCall = true,
+                                            countryMetadata = contactCountryMetadata,
+                                            onMissingCountryCode = { msg ->
+                                                countryCodeInput = ""
+                                                countryCodeError = null
+                                                pendingCountryCodeForVideo = true to msg
+                                                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                                            },
+                                            onFallbackMessage = { msg ->
+                                                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                                             }
-                                        }
+                                        )
                                     } else {
                                         coroutineScope.launch {
                                             snackbarHostState.showSnackbar("No phone number available for video call.")
@@ -540,6 +739,7 @@ fun ContactDetailScreen(
                                     contact.phones.forEach { phoneEntry ->
                                         PhoneNumberDetailRow(
                                             entry = phoneEntry,
+                                            isBlocked = checkPhoneBlocked(phoneEntry.number),
                                             textPrimary = textPrimary,
                                             textSecondary = textMuted,
                                             onClick = { onPlaceCall(phoneEntry.number) },
@@ -568,7 +768,14 @@ fun ContactDetailScreen(
                             )
 
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = isSavedContact) {
+                                        showRingtonePickerDialog = true
+                                    }
+                                    .padding(vertical = 4.dp)
+                                    .testTag("contact_detail_ringtone_row"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
@@ -589,13 +796,17 @@ fun ContactDetailScreen(
                                 Spacer(modifier = Modifier.width(14.dp))
                                 Column {
                                     Text(
-                                        text = "Follow system",
+                                        text = resolvedRingtoneTitle,
                                         color = textPrimary,
                                         fontSize = 15.5.sp,
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
-                                        text = "Ringtone",
+                                        text = if (isSavedContact) {
+                                            "Ringtone · Tap to customize"
+                                        } else {
+                                            "Ringtone · Save contact to customize"
+                                        },
                                         color = textMuted,
                                         fontSize = 12.5.sp
                                     )
@@ -681,6 +892,29 @@ fun ContactDetailScreen(
                     }
                 }
 
+                // Call Recordings section header (immediately below Call logs)
+                item(key = "call_recordings_header") {
+                    ContactCallRecordingsSectionHeader(
+                        totalCount = contactRecordings.size,
+                        onViewAllClick = { showAllRecordingsScreen = true }
+                    )
+                }
+
+                // Call Recordings Glass Card (latest 5 recordings for this contact only)
+                item(key = "call_recordings_card") {
+                    ContactCallRecordingsPreviewCard(
+                        recordings = contactRecordings,
+                        recordingSession = recordingSession,
+                        unavailableRecordingIds = unavailableRecordingIds,
+                        cardRadius = cardRadius,
+                        textPrimary = textPrimary,
+                        textMuted = textMuted,
+                        dividerColor = dividerColor,
+                        onTogglePlay = onToggleRecordingPlay,
+                        onRequestDelete = { recordingPendingDelete = it }
+                    )
+                }
+
                 // Extra Contact Fields Card (Email, Address, Notes)
                 if (contact.emails.isNotEmpty() || contact.address.isNotBlank() || contact.notes.isNotBlank()) {
                     item(key = "extra_contact_info_card") {
@@ -733,6 +967,13 @@ fun ContactDetailScreen(
                                         launchWhatsAppOrFallback(
                                             context = context,
                                             number = primaryNumber,
+                                            countryMetadata = contactCountryMetadata,
+                                            onMissingCountryCode = { msg ->
+                                                countryCodeInput = ""
+                                                countryCodeError = null
+                                                pendingCountryCodeForVideo = false to msg
+                                                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                                            },
                                             onFallbackMessage = { msg ->
                                                 coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                                             }
@@ -746,6 +987,13 @@ fun ContactDetailScreen(
                                         launchWhatsAppOrFallback(
                                             context = context,
                                             number = primaryNumber,
+                                            countryMetadata = contactCountryMetadata,
+                                            onMissingCountryCode = { msg ->
+                                                countryCodeInput = ""
+                                                countryCodeError = null
+                                                pendingCountryCodeForVideo = false to msg
+                                                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                                            },
                                             onFallbackMessage = { msg ->
                                                 coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                                             }
@@ -759,6 +1007,14 @@ fun ContactDetailScreen(
                                         launchWhatsAppOrFallback(
                                             context = context,
                                             number = primaryNumber,
+                                            forVideoCall = true,
+                                            countryMetadata = contactCountryMetadata,
+                                            onMissingCountryCode = { msg ->
+                                                countryCodeInput = ""
+                                                countryCodeError = null
+                                                pendingCountryCodeForVideo = true to msg
+                                                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                                            },
                                             onFallbackMessage = { msg ->
                                                 coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                                             }
@@ -858,6 +1114,281 @@ fun ContactDetailScreen(
             }
         }
 
+        // Shown ONLY when country information is missing or ambiguous; never modifies saved contact
+        pendingCountryCodeForVideo?.let { (forVideoCall, reasonMsg) ->
+            BackHandler { pendingCountryCodeForVideo = null }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .clickable(onClick = { pendingCountryCodeForVideo = null })
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = HetOceanBlue,
+                    shape = RoundedCornerShape(24.dp),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(min = 280.dp, max = 520.dp)
+                        .clickable(enabled = false, onClick = {})
+                        .testTag("contact_whatsapp_country_code_dialog")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 22.dp, vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Enter Country Code",
+                            color = ColorOsWhite,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = reasonMsg,
+                            color = HetIceBlue.copy(alpha = 0.90f),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                        Text(
+                            text = "Number: $primaryNumber (saved contact will not be modified)",
+                            color = HetSkyBlue,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "Country code (e.g. +91, +1)",
+                            color = HetSkyBlue,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Surface(
+                            color = HetAbyssBlue,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = 1.dp,
+                                    color = if (countryCodeError != null) Color(0xFFFF8A80) else HetSteelBlue.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (countryCodeInput.isEmpty()) {
+                                    Text(
+                                        text = "+91",
+                                        color = HetSkyBlue.copy(alpha = 0.60f),
+                                        fontSize = 14.sp
+                                    )
+                                }
+                                androidx.compose.foundation.text.BasicTextField(
+                                    value = countryCodeInput,
+                                    onValueChange = {
+                                        countryCodeInput = it
+                                        countryCodeError = null
+                                    },
+                                    singleLine = true,
+                                    textStyle = androidx.compose.ui.text.TextStyle(
+                                        color = ColorOsWhite,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    cursorBrush = androidx.compose.ui.graphics.SolidColor(ColorOsWhite),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("contact_whatsapp_country_code_input")
+                                )
+                            }
+                        }
+                        countryCodeError?.let { err ->
+                            Text(
+                                text = err,
+                                color = Color(0xFFFF8A80),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = { pendingCountryCodeForVideo = null },
+                                modifier = Modifier.testTag("contact_whatsapp_country_code_cancel")
+                            ) {
+                                Text("Cancel", color = HetIceBlue)
+                            }
+                            TextButton(
+                                onClick = {
+                                    val result = WhatsAppIntegrationHelper.openWhatsAppChat(
+                                        context = context,
+                                        rawNumber = primaryNumber,
+                                        forVideoCall = forVideoCall,
+                                        countryMetadata = contactCountryMetadata,
+                                        userProvidedCountryCode = countryCodeInput
+                                    )
+                                    when (result) {
+                                        is WhatsAppIntegrationHelper.LaunchResult.InvalidNumber -> {
+                                            countryCodeError = result.message
+                                        }
+                                        is WhatsAppIntegrationHelper.LaunchResult.MissingCountryCode -> {
+                                            countryCodeError = result.message
+                                        }
+                                        else -> {
+                                            pendingCountryCodeForVideo = null
+                                            val msg = with(WhatsAppIntegrationHelper) { result.userMessage() }
+                                            if (result !is WhatsAppIntegrationHelper.LaunchResult.OpenedChat || forVideoCall) {
+                                                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("contact_whatsapp_country_code_confirm")
+                            ) {
+                                Text("Open WhatsApp", color = Color(0xFF25D366), fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showRingtonePickerDialog) {
+            val deviceRingtones = remember(ringtones) {
+                ringtones.filter { CallSettingsController.parseValidRingtoneUriOrNull(it.uriString) != null }
+            }
+            var selectedDraftUri by remember(contact.customRingtoneUri) {
+                mutableStateOf(contact.customRingtoneUri?.trim()?.takeIf { it.isNotEmpty() })
+            }
+            var selectedDraftTitle by remember(resolvedRingtoneTitle) {
+                mutableStateOf(resolvedRingtoneTitle)
+            }
+            AlertDialog(
+                onDismissRequest = {
+                    try {
+                        activePreviewRingtone?.stop()
+                    } catch (_: Throwable) {
+                    }
+                    showRingtonePickerDialog = false
+                },
+                containerColor = HetOceanBlue,
+                shape = RoundedCornerShape(24.dp),
+                title = {
+                    Text(
+                        text = "Contact ringtone",
+                        color = ColorOsWhite,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                text = {
+                    LazyColumn(
+                        modifier = Modifier.height(280.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        item(key = "detail_ringtone_follow_system") {
+                            val isSelected = selectedDraftUri.isNullOrBlank()
+                            Surface(
+                                color = if (isSelected) ColorOsGreen.copy(alpha = 0.22f) else HetAbyssBlue.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        try {
+                                            activePreviewRingtone?.stop()
+                                        } catch (_: Throwable) {
+                                        }
+                                        selectedDraftUri = null
+                                        selectedDraftTitle = "Follow system"
+                                    }
+                                    .testTag("contact_detail_ringtone_follow_system")
+                            ) {
+                                Text(
+                                    text = if (isSelected) "✓ Follow system" else "Follow system",
+                                    color = ColorOsWhite,
+                                    fontSize = 14.5.sp,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                )
+                            }
+                        }
+                        items(deviceRingtones, key = { it.uriString }) { option ->
+                            val isSelected = selectedDraftUri == option.uriString
+                            Surface(
+                                color = if (isSelected) ColorOsGreen.copy(alpha = 0.22f) else HetAbyssBlue.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedDraftUri = option.uriString
+                                        selectedDraftTitle = option.title
+                                        val reqVersion = ringtonePreviewVersion.incrementAndGet()
+                                        try {
+                                            activePreviewRingtone?.stop()
+                                        } catch (_: Throwable) {
+                                        }
+                                        val parsed = CallSettingsController.parseValidRingtoneUriOrNull(option.uriString)
+                                        if (parsed != null) {
+                                            coroutineScope.launch {
+                                                val ringtone = CallSettingsController.loadRingtoneAsync(context, parsed)
+                                                if (ringtonePreviewVersion.get() == reqVersion && showRingtonePickerDialog) {
+                                                    activePreviewRingtone = ringtone
+                                                    try {
+                                                        ringtone?.play()
+                                                    } catch (_: Throwable) {
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                            ) {
+                                Text(
+                                    text = if (isSelected) "✓ ${option.title}" else option.title,
+                                    color = ColorOsWhite,
+                                    fontSize = 14.5.sp,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            try {
+                                activePreviewRingtone?.stop()
+                            } catch (_: Throwable) {
+                            }
+                            showRingtonePickerDialog = false
+                            onUpdateContactRingtone(contact, selectedDraftUri, selectedDraftTitle)
+                        },
+                        modifier = Modifier.testTag("contact_detail_ringtone_save_btn")
+                    ) {
+                        Text("Save", color = ColorOsGreen, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            try {
+                                activePreviewRingtone?.stop()
+                            } catch (_: Throwable) {
+                            }
+                            showRingtonePickerDialog = false
+                        }
+                    ) {
+                        Text("Cancel", color = HetIceBlue)
+                    }
+                }
+            )
+        }
+
         if (showDeleteConfirm) {
             AlertDialog(
                 onDismissRequest = { showDeleteConfirm = false },
@@ -893,6 +1424,21 @@ fun ContactDetailScreen(
                 }
             )
         }
+
+        recordingPendingDelete?.let { pendingRec ->
+            DeleteContactRecordingConfirmDialog(
+                recording = pendingRec,
+                onConfirmDelete = {
+                    val idToDelete = pendingRec.id
+                    recordingPendingDelete = null
+                    coroutineScope.launch {
+                        CallRecordingManager.deleteRecordingAsync(context, idToDelete)
+                        snackbarHostState.showSnackbar("Recording deleted")
+                    }
+                },
+                onDismiss = { recordingPendingDelete = null }
+            )
+        }
     }
 }
 
@@ -901,7 +1447,7 @@ fun ContactDetailScreen(
  * Uses a single lightweight Canvas pass for radial lighting so Android 17 scroll remains silky smooth.
  */
 @Composable
-private fun SmartProfile3DBackdrop(
+internal fun SmartProfile3DBackdrop(
     customPhotoUri: String,
     reducedMotion: Boolean,
     modifier: Modifier = Modifier,
@@ -1022,7 +1568,7 @@ private fun SmartProfile3DBackdrop(
 }
 
 @Composable
-private fun GlassTopActionButton(
+internal fun GlassTopActionButton(
     icon: ImageVector,
     contentDescription: String,
     tint: Color,
@@ -1612,7 +2158,7 @@ private fun SmartProfileActionButton(
  * Reusable 3D frosted glass card styled in the HET Phone blue palette (#021024 -> #052659 -> #C1E8FF specular rim).
  */
 @Composable
-private fun SmartProfileGlassCard(
+internal fun SmartProfileGlassCard(
     cornerRadius: Dp,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
@@ -1730,6 +2276,7 @@ private fun ConnectedAppCard(
 @Composable
 private fun PhoneNumberDetailRow(
     entry: PhoneNumberEntry,
+    isBlocked: Boolean = false,
     textPrimary: Color,
     textSecondary: Color,
     onClick: () -> Unit,
@@ -1742,6 +2289,7 @@ private fun PhoneNumberDetailRow(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
+            .testTag("contact_phone_row_${entry.number}")
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1753,6 +2301,22 @@ private fun PhoneNumberDetailRow(
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Medium
             )
+            if (isBlocked) {
+                Box(
+                    modifier = Modifier
+                        .background(ColorOsRed.copy(alpha = 0.20f), RoundedCornerShape(6.dp))
+                        .border(0.75.dp, ColorOsRed.copy(alpha = 0.50f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .testTag("contact_phone_blocked_badge_${entry.number}")
+                ) {
+                    Text(
+                        text = "Blocked",
+                        color = Color(0xFFFFB4AB),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
             if (entry.isDefault) {
                 Box(
                     modifier = Modifier
@@ -1825,7 +2389,8 @@ private fun ContactCallLogItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+            .testTag("contact_call_log_row_${log.id}"),
         verticalAlignment = Alignment.Top
     ) {
         Box(modifier = Modifier.padding(top = 4.dp, end = 10.dp)) {
@@ -1845,6 +2410,52 @@ private fun ContactCallLogItemRow(
                 Spacer(modifier = Modifier.width(5.dp))
                 if (log.isHd) {
                     HdBadge()
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                if (!log.simLabel.isNullOrBlank()) {
+                    Surface(
+                        color = ColorOsGreen.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.testTag("contact_call_log_sim_${log.id}")
+                    ) {
+                        Text(
+                            text = log.simLabel,
+                            color = ColorOsGreen,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                if (log.isBlockedOrSpam) {
+                    Surface(
+                        color = ColorOsRed.copy(alpha = 0.20f),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.testTag("contact_call_log_blocked_${log.id}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Block,
+                                contentDescription = "Blocked number",
+                                tint = Color(0xFFFFB4AB),
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "Blocked",
+                                color = Color(0xFFFFB4AB),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.width(6.dp))
                 }
                 Text(
@@ -1879,29 +2490,33 @@ private fun formatDurationLabel(seconds: Long): String {
 private fun launchWhatsAppOrFallback(
     context: Context,
     number: String,
+    forVideoCall: Boolean = false,
+    countryMetadata: WhatsAppIntegrationHelper.CountryMetadata? = null,
+    onMissingCountryCode: ((String) -> Unit)? = null,
     onFallbackMessage: (String) -> Unit
 ) {
-    val digits = number.filter { it.isDigit() }
-    if (digits.isEmpty()) {
-        onFallbackMessage("Invalid phone number")
-        return
-    }
-    try {
-        val uri = Uri.parse("https://wa.me/$digits")
-        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-            setPackage("com.whatsapp")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        if (intent.resolveActivity(context.packageManager) != null) {
-            context.startActivity(intent)
-        } else {
-            val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val result = WhatsAppIntegrationHelper.openWhatsAppChat(
+        context = context,
+        rawNumber = number,
+        forVideoCall = forVideoCall,
+        countryMetadata = countryMetadata
+    )
+    when (result) {
+        is WhatsAppIntegrationHelper.LaunchResult.OpenedChat -> {
+            if (forVideoCall) {
+                onFallbackMessage(result.message)
             }
-            context.startActivity(browserIntent)
         }
-    } catch (_: Exception) {
-        onFallbackMessage("WhatsApp is not installed on this device.")
+        is WhatsAppIntegrationHelper.LaunchResult.NotInstalled -> onFallbackMessage(result.message)
+        is WhatsAppIntegrationHelper.LaunchResult.MissingCountryCode -> {
+            if (onMissingCountryCode != null) {
+                onMissingCountryCode(result.message)
+            } else {
+                onFallbackMessage(result.message)
+            }
+        }
+        is WhatsAppIntegrationHelper.LaunchResult.InvalidNumber -> onFallbackMessage(result.message)
+        is WhatsAppIntegrationHelper.LaunchResult.IntentUnsupported -> onFallbackMessage(result.message)
     }
 }
 

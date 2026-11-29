@@ -65,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,7 +79,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.BuiltInCallWallpaper
@@ -97,6 +98,7 @@ import com.example.ui.theme.ColorOsGreen
 import com.example.ui.theme.ColorOsIncomingGreen
 import com.example.ui.theme.ColorOsRed
 import com.example.ui.theme.ColorOsWhite
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -116,7 +118,7 @@ fun CallScreenWallpaperBackdrop(
 ) {
     val context = LocalContext.current
     LaunchedEffect(context) {
-        CallScreenWallpaperManager.ensureInitialized(context)
+        CallScreenWallpaperManager.ensureInitializedAsync(context)
     }
     val appliedConfig by CallScreenWallpaperManager.appliedConfig.collectAsState()
     val activeConfig = overrideConfig ?: appliedConfig
@@ -517,7 +519,8 @@ private fun LoopingMutedCenterCropVideoWallpaper(
                     player.isLooping = true
                     player.setVolume(0f, 0f)
                     player.setDataSource(context, Uri.parse(videoUriString))
-                    player.setOnVideoSizeChangedListener { _, vWidth, vHeight ->
+                    player.setOnVideoSizeChangedListener { mp, vWidth, vHeight ->
+                        if (holder.mediaPlayer !== mp) return@setOnVideoSizeChangedListener
                         currentVideoW = vWidth
                         currentVideoH = vHeight
                         applyCenterCropTransform(
@@ -529,6 +532,10 @@ private fun LoopingMutedCenterCropVideoWallpaper(
                         )
                     }
                     player.setOnPreparedListener { mp ->
+                        if (holder.mediaPlayer !== mp) {
+                            runCatching { mp.release() }
+                            return@setOnPreparedListener
+                        }
                         try {
                             mp.isLooping = true
                             mp.setVolume(0f, 0f)
@@ -545,7 +552,11 @@ private fun LoopingMutedCenterCropVideoWallpaper(
                         } catch (_: Throwable) {
                         }
                     }
-                    player.setOnErrorListener { _, _, _ ->
+                    player.setOnErrorListener { mp, _, _ ->
+                        if (holder.mediaPlayer !== mp) {
+                            runCatching { mp.release() }
+                            return@setOnErrorListener true
+                        }
                         holder.release()
                         onVideoError(
                             "Unsupported video format or playback error. Reverted to default background."
@@ -655,8 +666,9 @@ fun CallScreenBackgroundSettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     LaunchedEffect(context) {
-        CallScreenWallpaperManager.ensureInitialized(context)
+        CallScreenWallpaperManager.ensureInitializedAsync(context)
     }
     val appliedConfig by CallScreenWallpaperManager.appliedConfig.collectAsState()
 
@@ -671,17 +683,19 @@ fun CallScreenBackgroundSettingsScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            val result = CallScreenWallpaperManager.importAndPersistPhotoUri(context, uri)
-            result.onSuccess { persistedUri ->
-                draftConfig = draftConfig.copy(
-                    type = CallWallpaperType.PHOTO,
-                    mediaUri = persistedUri
-                )
-                isErrorBanner = false
-                statusBannerMessage = "Photo selected. Tap 'Apply to All Calls' below to save."
-            }.onFailure { err ->
-                isErrorBanner = true
-                statusBannerMessage = err.localizedMessage ?: "Unsupported photo format."
+            coroutineScope.launch {
+                val result = CallScreenWallpaperManager.importAndPersistPhotoUriAsync(context, uri)
+                result.onSuccess { persistedUri ->
+                    draftConfig = draftConfig.copy(
+                        type = CallWallpaperType.PHOTO,
+                        mediaUri = persistedUri
+                    )
+                    isErrorBanner = false
+                    statusBannerMessage = "Photo selected. Tap 'Apply to All Calls' below to save."
+                }.onFailure { err ->
+                    isErrorBanner = true
+                    statusBannerMessage = err.localizedMessage ?: "Unsupported photo format."
+                }
             }
         }
     }
@@ -690,17 +704,19 @@ fun CallScreenBackgroundSettingsScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            val result = CallScreenWallpaperManager.importAndPersistVideoUri(context, uri)
-            result.onSuccess { persistedUri ->
-                draftConfig = draftConfig.copy(
-                    type = CallWallpaperType.VIDEO,
-                    mediaUri = persistedUri
-                )
-                isErrorBanner = false
-                statusBannerMessage = "Video selected (muted & looping). Tap 'Apply to All Calls' to save."
-            }.onFailure { err ->
-                isErrorBanner = true
-                statusBannerMessage = err.localizedMessage ?: "Unsupported video format."
+            coroutineScope.launch {
+                val result = CallScreenWallpaperManager.importAndPersistVideoUriAsync(context, uri)
+                result.onSuccess { persistedUri ->
+                    draftConfig = draftConfig.copy(
+                        type = CallWallpaperType.VIDEO,
+                        mediaUri = persistedUri
+                    )
+                    isErrorBanner = false
+                    statusBannerMessage = "Video selected (muted & looping). Tap 'Apply to All Calls' to save."
+                }.onFailure { err ->
+                    isErrorBanner = true
+                    statusBannerMessage = err.localizedMessage ?: "Unsupported video format."
+                }
             }
         }
     }
@@ -890,7 +906,7 @@ fun CallScreenBackgroundSettingsScreen(
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = "+91 73832 39510 · India",
+                                            text = "+91 00000 00000 · India",
                                             color = Color(0xFFEAE4F5),
                                             fontSize = 12.sp
                                         )
@@ -1334,10 +1350,12 @@ fun CallScreenBackgroundSettingsScreen(
                     // Reset to Default Button
                     OutlinedButton(
                         onClick = {
-                            val resetCfg = CallScreenWallpaperManager.resetToDefault(context)
-                            draftConfig = resetCfg
-                            isErrorBanner = false
-                            statusBannerMessage = "Reset to System Default for all calls."
+                            coroutineScope.launch {
+                                val resetCfg = CallScreenWallpaperManager.resetToDefaultAsync(context)
+                                draftConfig = resetCfg
+                                isErrorBanner = false
+                                statusBannerMessage = "Reset to System Default for all calls."
+                            }
                         },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -1365,11 +1383,17 @@ fun CallScreenBackgroundSettingsScreen(
             // Prominent "Apply to All Calls" Button
             Button(
                 onClick = {
-                    val saved = CallScreenWallpaperManager.applyWallpaperToAllCalls(context, draftConfig)
-                    draftConfig = saved
-                    isErrorBanner = false
-                    statusBannerMessage =
-                        "Wallpaper applied to all incoming, outgoing, and ongoing calls."
+                    val configToApply = draftConfig
+                    coroutineScope.launch {
+                        val saved = CallScreenWallpaperManager.applyWallpaperToAllCallsAsync(
+                            context,
+                            configToApply
+                        )
+                        draftConfig = saved
+                        isErrorBanner = false
+                        statusBannerMessage =
+                            "Wallpaper applied to all incoming, outgoing, and ongoing calls."
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = ColorOsGreen),
                 shape = RoundedCornerShape(18.dp),

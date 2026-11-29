@@ -24,6 +24,10 @@ import com.example.model.CallLogItem
 import com.example.model.ContactItem
 import com.example.model.ContactSortOrder
 import com.example.model.ContactFormData
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import com.example.model.CallButtonCustomizationPolicy
+import com.example.model.DialpadCallButtonStyle
 import com.example.model.OngoingButtonVisualStyle
 import com.example.model.PersonalizationCategory
 import com.example.model.PersonalizationConfig
@@ -187,6 +191,10 @@ class PersonalizationStudioRobolectricTest {
         composeTestRule.onNodeWithTag("quick_action_save_theme").performClick()
         composeTestRule.onNodeWithTag("save_theme_name_input").performTextReplacement("Ocean Alpha")
         composeTestRule.onNodeWithTag("save_theme_confirm_btn").performClick()
+        composeTestRule.waitUntil(3_000L) {
+            PersonalizationManager.savedThemes.value.any { it.name == "Ocean Alpha" } &&
+                PersonalizationManager.appliedConfig.value.themeMode == AppThemeMode.DARK
+        }
 
         val savedFirst = PersonalizationManager.savedThemes.value.firstOrNull { it.name == "Ocean Alpha" }
         assertTrue(savedFirst != null)
@@ -203,6 +211,9 @@ class PersonalizationStudioRobolectricTest {
             .performClick()
         composeTestRule.onNodeWithTag("rename_theme_input").performTextReplacement("Ocean Beta")
         composeTestRule.onNodeWithTag("rename_theme_confirm_btn").performClick()
+        composeTestRule.waitUntil(3_000L) {
+            PersonalizationManager.savedThemes.value.any { it.id == firstId && it.name == "Ocean Beta" }
+        }
 
         // Reload from SharedPreferences to verify persistence across process restarts
         val reloaded = PersonalizationManager.reloadFromStorage(context)
@@ -215,6 +226,9 @@ class PersonalizationStudioRobolectricTest {
             .performScrollTo()
             .performClick()
         composeTestRule.onNodeWithTag("delete_theme_confirm_btn").performClick()
+        composeTestRule.waitUntil(3_000L) {
+            PersonalizationManager.savedThemes.value.none { it.id == firstId }
+        }
         assertFalse(PersonalizationManager.savedThemes.value.any { it.id == firstId })
     }
 
@@ -363,5 +377,155 @@ class PersonalizationStudioRobolectricTest {
         assertEquals(AppThemeMode.FOLLOW_SYSTEM, resetConfig.themeMode)
         assertFalse(resetConfig.useCustomColors)
         assertEquals(AppBackgroundStyle.THEME_SOLID, resetConfig.homeDialer.backgroundStyle)
+        assertEquals(DialpadCallButtonStyle.CLASSIC_PHONE, resetConfig.homeDialer.callButtonStyle)
+    }
+
+    @Test
+    fun callButtonCustomizationOffersAllEightStylesAdFreePersistsAndResets() {
+        // Confirm developer photo drawable is completely removed
+        assertFalse(R.drawable::class.java.fields.any { it.name == "het_phone_call_button" })
+
+        // Confirm all 8 required styles exist
+        assertEquals(
+            listOf(
+                DialpadCallButtonStyle.CLASSIC_PHONE,
+                DialpadCallButtonStyle.LIQUID_GLASS,
+                DialpadCallButtonStyle.NEON_BLUE,
+                DialpadCallButtonStyle.PREMIUM_3D,
+                DialpadCallButtonStyle.MINIMAL_OUTLINE,
+                DialpadCallButtonStyle.GRADIENT_GLOW,
+                DialpadCallButtonStyle.MIDNIGHT_SAPPHIRE,
+                DialpadCallButtonStyle.AURORA_GLASS
+            ),
+            DialpadCallButtonStyle.entries
+        )
+
+        // Confirm dev/debug builds unlock all styles with zero ads
+        assertTrue(CallButtonCustomizationPolicy.isAdFreeDeveloperMode(isDebugBuild = true))
+        DialpadCallButtonStyle.entries.forEach { style ->
+            assertTrue(CallButtonCustomizationPolicy.isStyleUnlocked(style, isDebugBuild = true))
+            assertFalse(CallButtonCustomizationPolicy.shouldOfferRewardedAdForStyle(style, isDebugBuild = true))
+        }
+
+        composeTestRule.setContent {
+            val applied by PersonalizationManager.appliedConfig.collectAsStateWithLifecycle()
+            MyApplicationTheme(themeMode = applied.themeMode, personalization = applied) {
+                PersonalizationStudioHost(
+                    onBackToApp = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+
+        // Open existing Home & Dialer category inside Personalization Studio
+        composeTestRule.onNodeWithTag(PersonalizationCategory.HOME_DIALER.testTag)
+            .performScrollTo()
+            .performClick()
+
+        composeTestRule.onNodeWithTag("call_button_style_section_title")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("Call Button Style")
+
+        // Verify all 8 style options render and select Aurora Glass
+        DialpadCallButtonStyle.entries.forEach { style ->
+            composeTestRule.onNodeWithTag("call_button_style_option_${style.name.lowercase()}")
+                .performScrollTo()
+                .assertIsDisplayed()
+        }
+
+        composeTestRule.onNodeWithTag("call_button_style_option_aurora_glass")
+            .performScrollTo()
+            .performClick()
+
+        assertEquals(
+            DialpadCallButtonStyle.AURORA_GLASS,
+            PersonalizationManager.draftConfig.value.homeDialer.callButtonStyle
+        )
+        composeTestRule.onNodeWithTag("call_button_selected_label")
+            .performScrollTo()
+            .assertTextContains("Aurora Glass")
+
+        // Apply and verify persistence across simulated app restart
+        composeTestRule.onNodeWithTag("call_button_apply_btn")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitUntil(3_000L) {
+            PersonalizationManager.appliedConfig.value.homeDialer.callButtonStyle == DialpadCallButtonStyle.AURORA_GLASS
+        }
+
+        assertEquals(
+            DialpadCallButtonStyle.AURORA_GLASS,
+            PersonalizationManager.appliedConfig.value.homeDialer.callButtonStyle
+        )
+        val reloaded = PersonalizationManager.reloadFromStorage(context)
+        assertEquals(DialpadCallButtonStyle.AURORA_GLASS, reloaded.homeDialer.callButtonStyle)
+
+        // Reset to Default and confirm Classic Phone is restored and persisted
+        composeTestRule.onNodeWithTag("home_pick_wallpaper_photo_btn").performScrollTo()
+        composeTestRule.onNodeWithTag("call_button_reset_btn")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitUntil(3_000L) {
+            PersonalizationManager.appliedConfig.value.homeDialer.callButtonStyle == DialpadCallButtonStyle.CLASSIC_PHONE
+        }
+
+        assertEquals(
+            DialpadCallButtonStyle.CLASSIC_PHONE,
+            PersonalizationManager.appliedConfig.value.homeDialer.callButtonStyle
+        )
+        val reloadedAfterReset = PersonalizationManager.reloadFromStorage(context)
+        assertEquals(DialpadCallButtonStyle.CLASSIC_PHONE, reloadedAfterReset.homeDialer.callButtonStyle)
+    }
+
+    @Test
+    fun dialpadCallButtonRendersAllStylesAndTriggersPlaceCall() {
+        var placeCallCount = 0
+        val activeStyleIndex = mutableIntStateOf(0)
+        val styles = DialpadCallButtonStyle.entries
+
+        composeTestRule.setContent {
+            val style = styles[activeStyleIndex.intValue]
+            val config = PersonalizationConfig(
+                homeDialer = PersonalizationConfig().homeDialer.copy(callButtonStyle = style)
+            )
+            MyApplicationTheme(themeMode = config.themeMode, personalization = config) {
+                CallsTabScreen(
+                    callLogs = emptyList(),
+                    contacts = emptyList(),
+                    dialInput = "5551234",
+                    formattedDialInput = "555-1234",
+                    isDialPadExpanded = true,
+                    hasCallLogPermission = true,
+                    isDefaultDialer = true,
+                    onDialDigit = {},
+                    onSetDialInput = {},
+                    onBackspace = {},
+                    onClearDialInput = {},
+                    onToggleDialPad = {},
+                    onPlaceCall = { placeCallCount++ },
+                    onOpenCallDetails = {},
+                    onOpenContactDetails = {},
+                    onDeleteCallLogItem = {},
+                    onClearAllCallHistory = {},
+                    onCreateContactWithNumber = {},
+                    onOpenSettings = {},
+                    onOpenBlockedNumbers = {},
+                    onRequestCallLogPermission = {},
+                    onRequestDefaultDialerRole = {}
+                )
+            }
+        }
+
+        styles.forEachIndexed { idx, _ ->
+            activeStyleIndex.intValue = idx
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("dialpad_call_button")
+                .assertIsDisplayed()
+                .assertContentDescriptionEquals("Call")
+                .performClick()
+        }
+
+        assertEquals(styles.size, placeCallCount)
     }
 }

@@ -18,7 +18,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +51,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -87,7 +87,6 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -95,13 +94,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -110,8 +107,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.data.PersonalizationManager
+import com.example.ui.components.DialpadCallButtonVisual
+import com.example.ui.components.rememberColorOsDialPadRipple
 import com.example.model.AppBackgroundStyle
 import com.example.model.CallDirection
 import com.example.model.CallDirectionIconStyle
@@ -120,6 +118,10 @@ import com.example.model.CallHistoryLayoutStyle
 import com.example.model.CallLogItem
 import com.example.model.ContactItem
 import com.example.model.DialpadButtonVisualStyle
+import com.example.model.OutgoingSimPreference
+import com.example.model.SimAccountInfo
+import com.example.model.SpeedDialEntry
+import com.example.telecom.DualSimManager
 import com.example.ui.components.CallDirectionArrowIcon
 import com.example.ui.components.ContactCircleAvatar
 import com.example.ui.components.HdBadge
@@ -181,6 +183,13 @@ fun CallsTabScreen(
     onRequestDefaultDialerRole: () -> Unit,
     onOpenManageContacts: () -> Unit = onOpenSettings,
     onOpenPersonalizationStudio: () -> Unit = {},
+    speedDialEntries: Map<Int, SpeedDialEntry> = emptyMap(),
+    onOpenSpeedDialSettings: (Int) -> Unit = { onOpenSettings() },
+    incomingCallPermissionStatus: com.example.telecom.IncomingCallPermissionStatus = com.example.telecom.IncomingCallPermissionStatus(),
+    onOpenNotificationSettings: () -> Unit = {},
+    onOpenFullScreenIntentSettings: () -> Unit = {},
+    simAccounts: List<SimAccountInfo> = emptyList(),
+    outgoingSimPreference: OutgoingSimPreference = OutgoingSimPreference(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -195,6 +204,7 @@ fun CallsTabScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var selectedLogForAction by remember { mutableStateOf<CallLogItem?>(null) }
+    var unassignedSpeedDialDigitPrompt by remember { mutableStateOf<Int?>(null) }
 
     val baseCallLogsByFilter = remember(callLogs, activeFilter) {
         when (activeFilter) {
@@ -603,7 +613,7 @@ fun CallsTabScreen(
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = "Enable to handle incoming SIM 1 calls in Phone",
+                                text = "Enable to handle incoming calls in HET Dialer",
                                 color = textSecondary,
                                 fontSize = 11.sp
                             )
@@ -622,6 +632,107 @@ fun CallsTabScreen(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // User-initiated recovery guidance when incoming-call notifications or Android 14+ full-screen intent permission are unavailable
+            if (incomingCallPermissionStatus.requiresNotificationRecovery) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .testTag("banner_notifications_disabled")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Incoming call notifications disabled",
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = com.example.telecom.IncomingCallPermissionHelper.notificationDisabledRecoveryMessage(
+                                    incomingCallPermissionStatus
+                                ),
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.88f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.error,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .clickable { onOpenNotificationSettings() }
+                                .testTag("banner_enable_notifications_btn")
+                        ) {
+                            Text(
+                                text = "Enable",
+                                color = MaterialTheme.colorScheme.onError,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            } else if (incomingCallPermissionStatus.requiresFullScreenIntentRecovery) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .testTag("banner_fullscreen_intent_denied")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Full-screen incoming calls limited",
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = com.example.telecom.IncomingCallPermissionHelper.fullScreenIntentDeniedRecoveryMessage(),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.86f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            color = ColorOsGreen,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .clickable { onOpenFullScreenIntentSettings() }
+                                .testTag("banner_enable_fullscreen_intent_btn")
+                        ) {
+                            Text(
+                                text = "Allow",
+                                color = ColorOsWhite,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                             )
                         }
                     }
@@ -928,13 +1039,30 @@ fun CallsTabScreen(
             ) + fadeOut(tween(180)),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
+            val dialSimStatusLabel = remember(simAccounts, outgoingSimPreference) {
+                if (simAccounts.isNotEmpty()) {
+                    DualSimManager.formatPreferenceSummary(outgoingSimPreference, simAccounts)
+                } else {
+                    "Ready to call"
+                }
+            }
             ColorOsDialPadSheet(
                 dialInput = dialInput,
                 formattedDialInput = formattedDialInput,
                 liveMatchCount = dialPadMatchedContacts.size + filteredCallLogs.size,
+                speedDialEntries = speedDialEntries,
+                simStatusLabel = dialSimStatusLabel,
                 onDigitClick = { digit ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onDialDigit(digit)
+                },
+                onSpeedDialLongPress = { digit ->
+                    val entry = speedDialEntries[digit]
+                    if (entry != null && entry.phoneNumber.isNotBlank()) {
+                        onPlaceCall(entry.phoneNumber)
+                    } else {
+                        unassignedSpeedDialDigitPrompt = digit
+                    }
                 },
                 onPasteText = { pasted ->
                     onSetDialInput(pasted)
@@ -999,6 +1127,20 @@ fun CallsTabScreen(
                         text = "Number: ${item.formattedNumber.ifBlank { item.number }}",
                         color = textSecondary
                     )
+                    if (!item.simLabel.isNullOrBlank()) {
+                        Text(
+                            text = "SIM: ${item.simLabel}",
+                            color = textSecondary
+                        )
+                    }
+                    if (item.isBlockedOrSpam) {
+                        Text(
+                            text = "Status: Blocked number",
+                            color = ColorOsRed,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.testTag("call_log_dialog_blocked_status")
+                        )
+                    }
                     if (item.durationSeconds > 0) {
                         Text(
                             text = "Duration: ${formatShortDuration(item.durationSeconds)}",
@@ -1074,6 +1216,46 @@ fun CallsTabScreen(
             }
         )
     }
+
+    // Prompt when user long-presses an unassigned Speed Dial key (1..9)
+    unassignedSpeedDialDigitPrompt?.let { digit ->
+        AlertDialog(
+            onDismissRequest = { unassignedSpeedDialDigitPrompt = null },
+            containerColor = surfaceColor,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Speed dial key $digit",
+                    color = textPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "No contact is assigned to key $digit yet. Assign a contact in Speed dial settings to call them with a long press.",
+                    color = textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        unassignedSpeedDialDigitPrompt = null
+                        onOpenSpeedDialSettings(digit)
+                    },
+                    modifier = Modifier.testTag("speed_dial_prompt_assign_button")
+                ) {
+                    Text("Assign contact", color = ColorOsGreen, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { unassignedSpeedDialDigitPrompt = null },
+                    modifier = Modifier.testTag("speed_dial_prompt_cancel_button")
+                ) {
+                    Text("Cancel", color = textSecondary)
+                }
+            }
+        )
+    }
 }
 
 /**
@@ -1134,8 +1316,10 @@ private fun CallLogRow(
                     CallDirectionIconStyle.BADGE_PILLS -> {
                         val badgeBg = when (item.direction) {
                             CallDirection.MISSED -> Color(historyConfig.missedCallColorArgb).copy(alpha = 0.16f)
+                            CallDirection.BLOCKED -> ColorOsRed.copy(alpha = 0.16f)
+                            CallDirection.REJECTED -> textSecondary.copy(alpha = 0.16f)
                             CallDirection.OUTGOING -> personalization.primaryColor.copy(alpha = 0.16f)
-                            else -> Color(0xFF10B981).copy(alpha = 0.16f)
+                            CallDirection.INCOMING -> Color(0xFF10B981).copy(alpha = 0.16f)
                         }
                         Box(
                             modifier = Modifier
@@ -1150,8 +1334,10 @@ private fun CallLogRow(
                     CallDirectionIconStyle.MINIMAL_DOTS -> {
                         val dotColor = when (item.direction) {
                             CallDirection.MISSED -> Color(historyConfig.missedCallColorArgb)
+                            CallDirection.BLOCKED -> ColorOsRed
+                            CallDirection.REJECTED -> textSecondary
                             CallDirection.OUTGOING -> personalization.primaryColor
-                            else -> Color(0xFF10B981)
+                            CallDirection.INCOMING -> Color(0xFF10B981)
                         }
                         Box(
                             modifier = Modifier
@@ -1163,7 +1349,7 @@ private fun CallLogRow(
                 }
             }
 
-            // Center: Caller Name/Number + VoLTE / HD / Subtitle / Duration
+            // Center: Caller Name/Number + VoLTE / HD / Blocked / Subtitle / Duration
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.displayTitle,
@@ -1184,6 +1370,34 @@ private fun CallLogRow(
                             HdBadge()
                             Spacer(modifier = Modifier.width(6.dp))
                         }
+                    }
+                    if (item.isBlockedOrSpam) {
+                        Surface(
+                            color = ColorOsRed.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.testTag("call_log_blocked_badge_${item.id}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Block,
+                                    contentDescription = "Blocked number",
+                                    tint = ColorOsRed,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "Blocked",
+                                    color = ColorOsRed,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
                     }
                     Text(
                         text = "${item.displaySubtitle}$durationLabel",
@@ -1253,7 +1467,10 @@ private fun ColorOsDialPadSheet(
     dialInput: String,
     formattedDialInput: String,
     liveMatchCount: Int,
+    speedDialEntries: Map<Int, SpeedDialEntry>,
+    simStatusLabel: String = "Ready to call",
     onDigitClick: (Char) -> Unit,
+    onSpeedDialLongPress: (Int) -> Unit,
     onPasteText: (String) -> Unit,
     onBackspace: () -> Unit,
     onClearAll: () -> Unit,
@@ -1445,7 +1662,7 @@ private fun ColorOsDialPadSheet(
                     text = if (liveMatchCount > 0) {
                         "$liveMatchCount matching contact/call result${if (liveMatchCount == 1) "" else "s"}"
                     } else {
-                        "SIM 1 ready"
+                        simStatusLabel
                     },
                     color = if (liveMatchCount > 0) ColorOsGreen else textSecondary,
                     fontSize = 11.sp,
@@ -1456,84 +1673,21 @@ private fun ColorOsDialPadSheet(
                 )
             }
 
-            // 3x4 Numeric Keypad Grid matching IMG-20261107-WA0014
-            val rows = listOf(
-                listOf(
-                    Triple("1", "", true),
-                    Triple("2", "ABC", false),
-                    Triple("3", "DEF", false)
-                ),
-                listOf(
-                    Triple("4", "GHI", false),
-                    Triple("5", "JKL", false),
-                    Triple("6", "MNO", false)
-                ),
-                listOf(
-                    Triple("7", "PQRS", false),
-                    Triple("8", "TUV", false),
-                    Triple("9", "WXYZ", false)
-                ),
-                listOf(
-                    Triple("*", ",", false),
-                    Triple("0", "+", false),
-                    Triple("#", ";", false)
-                )
+            // 3x4 Numeric Keypad Grid (0-9, *, #) via Compose LazyVerticalGrid
+            DialPadGrid(
+                speedDialEntries = speedDialEntries,
+                onDigitClick = onDigitClick,
+                onSpeedDialLongPress = onSpeedDialLongPress,
+                horizontalSpacing = 10.dp,
+                verticalSpacing = 4.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
             )
-
-            rows.forEach { rowItems ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    rowItems.forEach { (digit, subLabel, isVoicemailKey) ->
-                        DialPadDigitKey(
-                            digit = digit,
-                            subLabel = subLabel,
-                            showVoicemailIcon = isVoicemailKey,
-                            textPrimary = textPrimary,
-                            textSecondary = textSecondary,
-                            pressHighlightColor = pillBgColor,
-                            onClick = {
-                                view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onDigitClick(digit.first())
-                            },
-                            onLongClick = when (digit) {
-                                "0" -> {
-                                    {
-                                        view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onDigitClick('+')
-                                    }
-                                }
-                                "*" -> {
-                                    {
-                                        view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onDigitClick(',')
-                                    }
-                                }
-                                "#" -> {
-                                    {
-                                        view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onDigitClick(';')
-                                    }
-                                }
-                                else -> null
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Bottom Control Row: 10-Dot Collapse Icon (Left), Uploaded Transparent Call Photo (Center), Grey Tag Backspace (Right)
+            // Bottom Control Row: 10-Dot Collapse Icon (Left), Styled Telephone Call Button (Center), Grey Tag Backspace (Right)
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1543,6 +1697,9 @@ private fun ColorOsDialPadSheet(
             ) {
                 val isCompactWidth = maxWidth < 340.dp
                 val callPhotoHeight = if (isCompactWidth) 74.dp else 86.dp
+                val callVisualWidth = if (isCompactWidth) 78.dp else 92.dp
+                val callVisualHeight = if (isCompactWidth) 54.dp else 62.dp
+                val callIconSize = if (isCompactWidth) 26.dp else 30.dp
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1556,11 +1713,20 @@ private fun ColorOsDialPadSheet(
                             .height(callPhotoHeight),
                         contentAlignment = Alignment.Center
                     ) {
+                        val collapseInteraction = remember { MutableInteractionSource() }
+                        val collapseRipple = rememberColorOsDialPadRipple(
+                            color = textPrimary,
+                            maxAlpha = 0.16f,
+                            enabled = personalization.animations.microInteractionsEnabled
+                        )
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .clickable {
+                                .clickable(
+                                    interactionSource = collapseInteraction,
+                                    indication = collapseRipple
+                                ) {
                                     view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                                     onCollapseDialPad()
                                 }
@@ -1571,24 +1737,31 @@ private fun ColorOsDialPadSheet(
                         }
                     }
 
-                    // Center: Uploaded Transparent Cutout Call Image (1.0 -> 1.10 -> 1.0 scale animation on tap)
+                    // Center: Customizable Telephone Call Button (1.0 -> 1.10 -> 1.0 scale animation on tap)
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .height(callPhotoHeight),
-                        contentAlignment = Alignment.BottomCenter
+                        contentAlignment = Alignment.Center
                     ) {
                         val callInteraction = remember { MutableInteractionSource() }
                         val coroutineScope = rememberCoroutineScope()
                         val callScaleAnim = remember { Animatable(1f) }
+                        val callRipple = rememberColorOsDialPadRipple(
+                            color = MaterialTheme.colorScheme.primary,
+                            maxAlpha = 0.22f,
+                            enabled = personalization.animations.microInteractionsEnabled
+                        )
 
                         Box(
                             modifier = Modifier
                                 .height(callPhotoHeight)
+                                .widthIn(min = callVisualWidth)
                                 .scale(callScaleAnim.value)
+                                .clip(RoundedCornerShape(callVisualHeight / 2))
                                 .clickable(
                                     interactionSource = callInteraction,
-                                    indication = null
+                                    indication = callRipple
                                 ) {
                                     view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                                     coroutineScope.launch {
@@ -1605,13 +1778,14 @@ private fun ColorOsDialPadSheet(
                                     onCallClick()
                                 }
                                 .testTag("dialpad_call_button"),
-                            contentAlignment = Alignment.BottomCenter
+                            contentAlignment = Alignment.Center
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.het_phone_call_button),
-                                contentDescription = "Call",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.height(callPhotoHeight)
+                            DialpadCallButtonVisual(
+                                style = personalization.homeDialer.callButtonStyle,
+                                config = personalization,
+                                modifier = Modifier.size(width = callVisualWidth, height = callVisualHeight),
+                                iconSize = callIconSize,
+                                contentDescription = "Call"
                             )
                         }
                     }
@@ -1623,11 +1797,19 @@ private fun ColorOsDialPadSheet(
                             .height(callPhotoHeight),
                         contentAlignment = Alignment.Center
                     ) {
+                        val backspaceInteraction = remember { MutableInteractionSource() }
+                        val backspaceRipple = rememberColorOsDialPadRipple(
+                            color = textPrimary,
+                            maxAlpha = 0.16f,
+                            enabled = personalization.animations.microInteractionsEnabled
+                        )
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .combinedClickable(
+                                    interactionSource = backspaceInteraction,
+                                    indication = backspaceRipple,
                                     onClick = {
                                         view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                                         onBackspace()
@@ -1656,99 +1838,6 @@ private fun ColorOsDialPadSheet(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun DialPadDigitKey(
-    digit: String,
-    subLabel: String,
-    showVoicemailIcon: Boolean,
-    textPrimary: Color,
-    textSecondary: Color,
-    pressHighlightColor: Color,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    val personalization = LocalPersonalizationConfig.current
-    val homeDialer = personalization.homeDialer
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && personalization.animations.microInteractionsEnabled) 0.92f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "key_press_scale_$digit"
-    )
-    val keyHeight = (60f * homeDialer.dialpadButtonSize.multiplier).dp
-    val keyShape = remember(homeDialer.dialpadButtonShape, keyHeight) {
-        PersonalizationManager.shapeFor(homeDialer.dialpadButtonShape, keyHeight.value)
-    }
-    val restingBg = when (homeDialer.dialpadButtonStyle) {
-        DialpadButtonVisualStyle.CLEAN_SOLID -> Color.Transparent
-        DialpadButtonVisualStyle.LIQUID_GLASS -> Color.White.copy(alpha = 0.14f)
-        DialpadButtonVisualStyle.OUTLINED_GLOW -> Color.Transparent
-        DialpadButtonVisualStyle.SOFT_TINT -> pressHighlightColor.copy(alpha = 0.55f)
-    }
-    val bgColor by animateColorAsState(
-        targetValue = if (isPressed) pressHighlightColor else restingBg,
-        animationSpec = tween(90),
-        label = "key_press_bg_$digit"
-    )
-    val accentBorder = if (personalization.useCustomColors) {
-        personalization.primaryColor.copy(alpha = 0.55f)
-    } else {
-        Color(0xFF38BDF8).copy(alpha = 0.55f)
-    }
-
-    Column(
-        modifier = modifier
-            .padding(horizontal = 6.dp, vertical = 1.dp)
-            .height(keyHeight)
-            .scale(scale)
-            .clip(keyShape)
-            .background(bgColor)
-            .let { base ->
-                when (homeDialer.dialpadButtonStyle) {
-                    DialpadButtonVisualStyle.LIQUID_GLASS ->
-                        base.border(0.8.dp, Color.White.copy(alpha = 0.34f), keyShape)
-                    DialpadButtonVisualStyle.OUTLINED_GLOW ->
-                        base.border(1.1.dp, accentBorder, keyShape)
-                    else -> base
-                }
-            }
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-            .testTag("dial_key_$digit"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Text(
-            text = digit,
-            color = textPrimary,
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Normal,
-            lineHeight = 32.sp
-        )
-        if (showVoicemailIcon) {
-            Spacer(modifier = Modifier.height(2.dp))
-            VoicemailReelIcon(tint = textSecondary)
-        } else if (subLabel.isNotEmpty()) {
-            Text(
-                text = subLabel,
-                color = textSecondary,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Normal,
-                letterSpacing = 0.8.sp,
-                lineHeight = 12.sp
-            )
-        } else {
-            Spacer(modifier = Modifier.height(12.dp))
-        }
-    }
-}
 
 private val sameDayTimeFormatter = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat = SimpleDateFormat("h:mm a", Locale.getDefault())

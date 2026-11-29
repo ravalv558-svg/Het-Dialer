@@ -352,7 +352,7 @@ data class AiAssistantUiState(
     val status: AiAssistantStatus = AiAssistantStatus.IDLE,
     val consentState: AiConsentState = AiConsentState.AWAITING_CONSENT,
     val userInstruction: String = GujaratiConversationEngine.DEFAULT_USER_INSTRUCTION_GUJARATI,
-    val aiEngineModeStatus: String = "Gemini 3.8 Flash (Cloud AI) + On-Device Gujarati Engine",
+    val aiEngineModeStatus: String = "Legacy AI Call Assistant Retired (Disabled for v1.0)",
     val connectionModeSummary: String = "Acoustic Speakerphone + Device Mic (Permitted Android Path)",
     val lastHeardCallerText: String = "",
     val partialCallerText: String = "",
@@ -957,7 +957,7 @@ internal fun describeSpeechRecognizerError(
         )
         11 -> {
             val disconnectRootCause = if (isInCall) {
-                "Android RecognitionService Binder connection dropped (onServiceDisconnected / dead Binder) while in MODE_IN_CALL. On Android 17 / Motorola, Google RecognitionService unbinds when AudioPolicy denies in-call voice capture or when an idle/incompatible service component is bound."
+                "Android RecognitionService Binder connection dropped (onServiceDisconnected / dead Binder) while in MODE_IN_CALL. On Android devices, the system RecognitionService may unbind when AudioPolicy denies in-call voice capture or when an idle/incompatible service component is bound."
             } else {
                 "Android RecognitionService Binder connection dropped (onServiceDisconnected). Target RecognitionService unbound or rejected the session; disconnected recognizer has been released."
             }
@@ -1762,6 +1762,13 @@ private data class PendingContinuousUtterance(
 object AiCallAssistantManager {
 
     private const val PREFS_NAME = "coloros_ai_call_assistant_prefs"
+    /**
+     * The legacy AI Call Assistant is permanently retired for v1.0.
+     * Class and pure state helpers remain unreachable from production UI only to preserve
+     * compatibility with existing pure unit tests and Smart Island state models.
+     */
+    const val IS_RETIRED_FOR_V1: Boolean = true
+
     private const val KEY_USER_INSTRUCTION = "gujarati_user_instruction"
     private const val ECHO_GUARD_DELAY_MS = 450L
     private const val DEFAULT_CONTINUOUS_POST_TTS_DELAY_MS = 500L
@@ -1842,12 +1849,12 @@ object AiCallAssistantManager {
                 val errorSymbol = "WATCHDOG_START_TIMEOUT"
                 val errorCode = -2
                 val detail = if (isInCall) {
-                    "SpeechRecognizer.startListening() was called during MODE_IN_CALL, but onReadyForSpeech() never fired within 6.0s because Android 17 / Motorola AudioPolicy blocked external RecognitionService mic access. [$contention]"
+                    "SpeechRecognizer.startListening() was called during MODE_IN_CALL, but onReadyForSpeech() never fired within 6.0s because Android AudioPolicy blocked external RecognitionService mic access. [$contention]"
                 } else {
                     "SpeechRecognizer.startListening() was called, but onReadyForSpeech() did not fire within 6.0s. [$contention]"
                 }
                 val gujSummary = if (isInCall) {
-                    "ચાલુ સિમ કૉલ (MODE_IN_CALL) દરમિયાન Android 17 સિસ્ટમે SpeechRecognizer ને માઇક્રોફોન સ્ટ્રીમ ખોલવા દીધો નહીં (onReadyForSpeech Timeout)."
+                    "ચાલુ સિમ કૉલ (MODE_IN_CALL) દરમિયાન Android સિસ્ટમે SpeechRecognizer ને માઇક્રોફોન સ્ટ્રીમ ખોલવા દીધો નહીં (onReadyForSpeech Timeout)."
                 } else {
                     "SpeechRecognizer શરૂ થયું પણ 6 સેકન્ડમાં માઇક્રોફોન સ્ટ્રીમ ખુલ્યો નહીં (onReadyForSpeech Timeout)."
                 }
@@ -1942,12 +1949,12 @@ object AiCallAssistantManager {
     }
 
     internal fun buildSimCallUnavailableSourcesExplanation(): String {
-        return "1) VOICE_DOWNLINK / VOICE_CALL (Remote SIM caller audio): UNAVAILABLE — requires privileged system permission CAPTURE_AUDIO_OUTPUT not granted to 3rd-party apps on Android 17.\n" +
-            "2) VOICE_RECOGNITION in MODE_IN_CALL (External RecognitionService): RESTRICTED — Android 17 / Motorola AudioPolicy silences, blocks, or disconnects (Code 11 / Code 7) external SpeechRecognizer processes while the cellular modem owns MODE_IN_CALL, and hardware DSP Acoustic Echo Cancellation (AEC) subtracts speakerphone output from the microphone."
+        return "1) VOICE_DOWNLINK / VOICE_CALL (Remote SIM caller audio): UNAVAILABLE — requires privileged system permission CAPTURE_AUDIO_OUTPUT not granted to 3rd-party apps on Android.\n" +
+            "2) VOICE_RECOGNITION in MODE_IN_CALL (External RecognitionService): RESTRICTED — Android AudioPolicy may silence, block, or disconnect (Code 11 / Code 7) external SpeechRecognizer processes while the cellular modem owns MODE_IN_CALL, and hardware DSP Acoustic Echo Cancellation (AEC) subtracts speakerphone output from the microphone."
     }
 
     internal fun buildSimCallRestrictionReportGujarati(): String {
-        return "Android 17 / Motorola સિમ કૉલ ઑડિયો મર્યાદા: થર્ડ-પાર્ટી ડાઈલર એપને સિમ કૉલનો સામેનો અવાજ (VOICE_DOWNLINK / CAPTURE_AUDIO_OUTPUT) સીધો વાંચવાની પરવાનગી હોતી નથી, અને MODE_IN_CALL દરમિયાન હાર્ડવેર Echo Cancellation (AEC) તથા AudioPolicy બાહ્ય SpeechRecognizer ને કૉલ ઑડિયો આપતા નથી. AI આસિસ્ટન્ટ ગુજરાતીમાં બોલવા (TTS), સંમતિ લેવા અને નીચેના વાક્ય બટનો દ્વારા જવાબ આપવા માટે ચાલુ છે."
+        return "Android સિમ કૉલ ઑડિયો મર્યાદા: થર્ડ-પાર્ટી ડાઈલર એપને સિમ કૉલનો સામેનો અવાજ (VOICE_DOWNLINK / CAPTURE_AUDIO_OUTPUT) સીધો વાંચવાની પરવાનગી હોતી નથી, અને MODE_IN_CALL દરમિયાન હાર્ડવેર Echo Cancellation (AEC) તથા AudioPolicy બાહ્ય SpeechRecognizer ને કૉલ ઑડિયો આપતા નથી. AI આસિસ્ટન્ટ ગુજરાતીમાં બોલવા (TTS), સંમતિ લેવા અને નીચેના વાક્ય બટનો દ્વારા જવાબ આપવા માટે ચાલુ છે."
     }
 
     fun loadSavedInstruction(context: Context): String {
@@ -2322,6 +2329,7 @@ object AiCallAssistantManager {
         context: Context,
         customInstruction: String? = null
     ) {
+        if (IS_RETIRED_FOR_V1) return
         val ctx = context.applicationContext
         appContext = ctx
 
@@ -2474,6 +2482,7 @@ object AiCallAssistantManager {
      *   returns non-empty Gujarati text.
      */
     fun startStandaloneNormalModeGujaratiMicTest(context: Context) {
+        if (IS_RETIRED_FOR_V1) return
         val ctx = context.applicationContext
         appContext = ctx
 
@@ -2662,6 +2671,7 @@ object AiCallAssistantManager {
         customInstruction: String? = null,
         postTtsRestartDelayMs: Long = configuredPostTtsDelayMs
     ) {
+        if (IS_RETIRED_FOR_V1) return
         val ctx = context.applicationContext
         appContext = ctx
 
@@ -3829,60 +3839,8 @@ object AiCallAssistantManager {
             )
         }
 
-        val ctx = appContext
-        if (GujaratiAiCloudEngine.isNetworkConnected(ctx)) {
-            aiScope.launch {
-                val cloudResult = GujaratiAiCloudEngine.generateInCallGujaratiReply(
-                    context = ctx,
-                    callerSpeech = clean,
-                    userStatusInstruction = stateBefore.userInstruction,
-                    consentState = AiConsentState.GRANTED,
-                    previousTurns = processingContState.conversationHistory,
-                    recentTopics = processingContState.recentTopics,
-                    isContinuousNormalMode = true
-                )
-                val applyBlock = Runnable {
-                    if (!isSessionCallbackValid(boundSessionId, activeSessionId)) return@Runnable
-                    val currentCont = _uiState.value.continuousConversation
-                    if (!currentCont.isRunning ||
-                        currentCont.stage == ContinuousConversationStage.PAUSED ||
-                        currentCont.stage == ContinuousConversationStage.STOPPED
-                    ) {
-                        return@Runnable
-                    }
-                    val speakingContState = transitionContinuousOnSpeakingStarted(
-                        current = currentCont,
-                        callbackSessionId = boundSessionId,
-                        activeSessionId = activeSessionId,
-                        aiReplyGujarati = cloudResult.gujaratiReply,
-                        detectedTopic = cloudResult.detectedTopic
-                    )
-                    _uiState.update { current ->
-                        current.copy(
-                            isTestPanelVisible = true,
-                            aiEngineModeStatus = cloudResult.modelSourceLabel,
-                            continuousConversation = speakingContState
-                        )
-                    }
-                    val utteranceId = "CONTINUOUS_TURN_${boundSessionId}_${speakingContState.completedTurnCount}"
-                    speakGujaratiResponse(
-                        text = cloudResult.gujaratiReply,
-                        utteranceId = utteranceId,
-                        stopIfTtsUnavailable = cloudResult.shouldStopImmediately,
-                        boundSessionId = boundSessionId
-                    )
-                }
-                val handler = mainHandler
-                if (handler != null) {
-                    handler.post(applyBlock)
-                } else {
-                    applyBlock.run()
-                }
-            }
-            return
-        }
-
-        // Evaluate contextual response synchronously when offline or in local unit test mode
+        // Cloud AI transmission is permanently disabled for the retired legacy assistant.
+        // Evaluate contextual response locally only.
         val decision = GujaratiConversationEngine.evaluateContinuousTurn(
             userSpeech = clean,
             conversationHistory = processingContState.conversationHistory,
@@ -4773,6 +4731,7 @@ object AiCallAssistantManager {
      * phrase trigger) through the active session mode (`CONTINUOUS_CONVERSATION` or `TTS_AND_MIC_TEST`).
      */
     fun handleRecognizedCallerSpeech(callerText: String) {
+        if (IS_RETIRED_FOR_V1) return
         val clean = callerText.trim()
         if (clean.isEmpty()) return
         isStandaloneNormalMicTestMode = false
@@ -4827,48 +4786,7 @@ object AiCallAssistantManager {
             )
         }
 
-        val ctx = appContext
-        if (GujaratiAiCloudEngine.isNetworkConnected(ctx)) {
-            aiScope.launch {
-                val cloudResult = GujaratiAiCloudEngine.generateInCallGujaratiReply(
-                    context = ctx,
-                    callerSpeech = clean,
-                    userStatusInstruction = stateBefore.userInstruction,
-                    consentState = stateBefore.consentState,
-                    previousTurns = updatedTurnsWithCaller,
-                    isContinuousNormalMode = false
-                )
-                val applyBlock = Runnable {
-                    if (!isSessionCallbackValid(boundSessionId, activeSessionId)) return@Runnable
-                    if (_uiState.value.status == AiAssistantStatus.IDLE) return@Runnable
-                    _uiState.update { current ->
-                        current.copy(
-                            isTestPanelVisible = true,
-                            consentState = cloudResult.nextConsentState,
-                            aiEngineModeStatus = cloudResult.modelSourceLabel
-                        )
-                    }
-                    val utteranceId = if (cloudResult.shouldStopImmediately) {
-                        "UTTERANCE_DECLINE_STOP"
-                    } else {
-                        "UTTERANCE_TURN_${System.currentTimeMillis()}"
-                    }
-                    speakGujaratiResponse(
-                        text = cloudResult.gujaratiReply,
-                        utteranceId = utteranceId,
-                        stopIfTtsUnavailable = cloudResult.shouldStopImmediately,
-                        boundSessionId = boundSessionId
-                    )
-                }
-                val handler = mainHandler
-                if (handler != null) {
-                    handler.post(applyBlock)
-                } else {
-                    applyBlock.run()
-                }
-            }
-            return
-        }
+        // Cloud AI transmission is permanently disabled for the retired legacy assistant.
 
         val previousAiReplies = stateBefore.turns
             .filter { it.speaker == "AI" }
@@ -5113,6 +5031,7 @@ object AiCallAssistantManager {
      * with a fresh `sessionId` while preserving all prior conversation history and context.
      */
     fun resumeSession() {
+        if (IS_RETIRED_FOR_V1) return
         val current = _uiState.value
         val isContinuous = current.activeTestMode == AiTestMode.CONTINUOUS_CONVERSATION ||
             current.continuousConversation.stage == ContinuousConversationStage.PAUSED
@@ -5167,6 +5086,7 @@ object AiCallAssistantManager {
      * history if in Continuous mode).
      */
     fun retryListening() {
+        if (IS_RETIRED_FOR_V1) return
         val ctx = appContext ?: return
         val sessionId = allocateNextSessionId()
         isStandaloneNormalMicTestMode = false
@@ -5292,6 +5212,7 @@ object AiCallAssistantManager {
     }
 
     fun testTtsGreetingOnly(context: Context) {
+        if (IS_RETIRED_FOR_V1) return
         val ctx = context.applicationContext
         appContext = ctx
         startSession(ctx)

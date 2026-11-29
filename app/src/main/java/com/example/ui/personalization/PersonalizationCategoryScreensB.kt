@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +64,7 @@ import com.example.model.StudioFontFamily
 import com.example.model.WaveformAccentStyle
 import com.example.ui.theme.ColorOsRed
 import com.example.ui.theme.resolveComposeFontFamily
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -487,6 +489,7 @@ fun ThemesCategoryContent(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var renamingTheme by remember { mutableStateOf<SavedCustomTheme?>(null) }
     var deletingTheme by remember { mutableStateOf<SavedCustomTheme?>(null) }
 
@@ -556,8 +559,10 @@ fun ThemesCategoryContent(
                                 onShowMessage("Loaded \"${saved.name}\" into preview")
                             },
                             onApply = {
-                                PersonalizationManager.applySavedOrPresetTheme(context, saved.id)
-                                onShowMessage("Applied \"${saved.name}\" everywhere")
+                                coroutineScope.launch {
+                                    PersonalizationManager.applySavedOrPresetThemeAsync(context, saved.id)
+                                    onShowMessage("Applied \"${saved.name}\" everywhere")
+                                }
                             },
                             onRename = { renamingTheme = saved },
                             onDelete = { deletingTheme = saved }
@@ -586,8 +591,10 @@ fun ThemesCategoryContent(
                             onShowMessage("Previewing \"${preset.name}\"")
                         },
                         onApply = {
-                            PersonalizationManager.applySavedOrPresetTheme(context, preset.id)
-                            onShowMessage("Applied \"${preset.name}\" everywhere")
+                            coroutineScope.launch {
+                                PersonalizationManager.applySavedOrPresetThemeAsync(context, preset.id)
+                                onShowMessage("Applied \"${preset.name}\" everywhere")
+                            }
                         },
                         onRename = null,
                         onDelete = null
@@ -628,12 +635,14 @@ fun ThemesCategoryContent(
             confirmButton = {
                 Button(
                     onClick = {
-                        val res = PersonalizationManager.renameCustomTheme(context, target.id, newNameDraft)
-                        res.onSuccess {
-                            renamingTheme = null
-                            onShowMessage("Renamed theme to \"${it.name}\"")
-                        }.onFailure { err ->
-                            renameError = err.localizedMessage ?: "Invalid name"
+                        coroutineScope.launch {
+                            val res = PersonalizationManager.renameCustomThemeAsync(context, target.id, newNameDraft)
+                            res.onSuccess {
+                                renamingTheme = null
+                                onShowMessage("Renamed theme to \"${it.name}\"")
+                            }.onFailure { err ->
+                                renameError = err.localizedMessage ?: "Invalid name"
+                            }
                         }
                     },
                     modifier = Modifier.testTag("rename_theme_confirm_btn")
@@ -663,9 +672,11 @@ fun ThemesCategoryContent(
             confirmButton = {
                 Button(
                     onClick = {
-                        PersonalizationManager.deleteCustomTheme(context, target.id)
-                        deletingTheme = null
-                        onShowMessage("Deleted \"${target.name}\"")
+                        coroutineScope.launch {
+                            PersonalizationManager.deleteCustomThemeAsync(context, target.id)
+                            deletingTheme = null
+                            onShowMessage("Deleted \"${target.name}\"")
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ColorOsRed),
                     modifier = Modifier.testTag("delete_theme_confirm_btn")

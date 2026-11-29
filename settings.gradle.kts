@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Phone"
+rootProject.name = "HET Dialer"
 
 include(":app")

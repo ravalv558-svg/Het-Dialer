@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Phone</string>
+    <string name="app_name">HET Dialer</string>
     <string name="tab_calls">Calls</string>
     <string name="tab_contacts">Contacts</string>
     <string name="title_calls">Calls</string>
@@ -15,6 +15,9 @@
     <string name="sms_reply">SMS reply</string>
     <string name="action_record">Record</string>
     <string name="action_hold">Hold</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_call_theme">Call Theme</string>
+    <string name="hold_unsupported_explanation">Hold unavailable on this device, carrier, or connection</string>
     <string name="action_add_call">Add call</string>
     <string name="action_mute">Mute</string>
     <string name="action_bluetooth">Bluetooth</string>
@@ -39,8 +42,31 @@
     <string name="field_job_title">Job title</string>
     <string name="field_address">Address</string>
     <string name="field_notes">Notes</string>
-    <string name="default_dialer_prompt_title">Set Phone as Default Phone App</string>
-    <string name="default_dialer_prompt_body">To display the ColorOS 17 incoming and outgoing call screens, manage active SIM 1 calls, block unwanted numbers, and access call history, Android requires Phone to be set as your Default Phone App.</string>
+    <string name="default_dialer_prompt_title">Set HET Dialer as Default Phone App</string>
+    <string name="default_dialer_prompt_body">To display incoming and outgoing call screens, manage active calls, block unwanted numbers, and access call history, Android requires HET Dialer to be set as your Default Phone App.</string>
     <string name="set_as_default">Set as Default</string>
     <string name="continue_limited">Continue with limited features</string>
+    <string name="call_recording_toggle_title">Call Recording</string>
+    <string name="call_recording_status_recording">Recording · %1$s</string>
+    <string name="call_recording_status_preparing">Preparing recording…</string>
+    <string name="call_recording_status_ready">Tap to start recording</string>
+    <string name="call_recording_status_auto_ready">Recording prompt ready · Confirmation required</string>
+    <string name="call_recording_status_waiting_connect">Available when call connects</string>
+    <string name="call_recording_status_on_hold">Resume call to record</string>
+    <string name="call_recording_status_disabled">Turned off in Call Recording settings</string>
+    <string name="call_recording_state_on">ON</string>
+    <string name="call_recording_state_off">OFF</string>
+    <string name="call_recording_a11y_active">Call Recording active, %1$s. Double tap to stop recording.</string>
+    <string name="call_recording_a11y_preparing">Call Recording preparing. Double tap to cancel.</string>
+    <string name="call_recording_a11y_idle">Call Recording off. Double tap to start recording.</string>
+    <string name="call_recording_a11y_unavailable">Call Recording unavailable.</string>
+    <string name="dialpad_title">Keypad</string>
+    <string name="dialpad_placeholder">Enter phone number</string>
+    <string name="dialpad_action_paste">Paste</string>
+    <string name="dialpad_action_copy">Copy number</string>
+    <string name="dialpad_action_add_contact">Add to contacts</string>
+    <string name="dialpad_action_hide">Hide keypad</string>
+    <string name="dialpad_action_backspace">Delete digit</string>
+    <string name="dialpad_a11y_key">Dial %1$s</string>
+    <string name="dialpad_a11y_key_with_letters">Dial %1$s, %2$s</string>
 </resources>

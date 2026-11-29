@@ -37,7 +37,49 @@ class ExampleRobolectricTest {
     fun verifyAppNameAndPackageResources() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("Phone", appName)
+        assertEquals("HET Dialer", appName)
+
+        val promptTitle = context.getString(R.string.default_dialer_prompt_title)
+        val promptBody = context.getString(R.string.default_dialer_prompt_body)
+        assertTrue(promptTitle.contains("HET Dialer"))
+        assertTrue(promptBody.contains("HET Dialer"))
+        val forbiddenOemTerms = listOf("OPPO", "ColorOS", "Motorola", "G57", "Android 17", "Apple")
+        for (term in forbiddenOemTerms) {
+            assertTrue("Prompt title must not contain $term", !promptTitle.contains(term, ignoreCase = true))
+            assertTrue("Prompt body must not contain $term", !promptBody.contains(term, ignoreCase = true))
+        }
+
+        // Verify all custom app icon launcher aliases resolve to HET Dialer
+        val pm = context.packageManager
+        val appInfo = pm.getApplicationInfo(context.packageName, 0)
+        assertEquals("HET Dialer", pm.getApplicationLabel(appInfo).toString())
+
+        // Verify ongoing call themes and animation descriptions contain no misleading OEM / Apple branding
+        com.example.data.CallScreenWallpaperManager.ONGOING_CALL_THEMES.forEach { preset ->
+            for (term in forbiddenOemTerms) {
+                assertTrue("Theme '${preset.title}' must not contain $term", !preset.title.contains(term, ignoreCase = true))
+                assertTrue("Theme subtitle '${preset.subtitle}' must not contain $term", !preset.subtitle.contains(term, ignoreCase = true))
+            }
+        }
+        assertEquals(
+            "HET Classic",
+            com.example.data.CallScreenWallpaperManager.ONGOING_CALL_THEMES.first().title
+        )
+
+        com.example.model.AnimationMotionStyle.entries.forEach { style ->
+            for (term in forbiddenOemTerms) {
+                assertTrue("Motion style '${style.description}' must not contain $term", !style.description.contains(term, ignoreCase = true))
+            }
+        }
+
+        // Verify capability diagnostics stay neutral (no hardcoded Motorola/OPPO/Android 17 claims)
+        val capability = com.example.telecom.CallRecordingManager.inspectDeviceCapabilities(context)
+        for (term in forbiddenOemTerms) {
+            assertTrue(
+                "Call recording OEM summary must not contain $term",
+                !capability.oemRestrictionSummary.contains(term, ignoreCase = true)
+            )
+        }
     }
 
     @Test
@@ -84,7 +126,6 @@ class ExampleRobolectricTest {
         var muteToggled = false
         var speakerToggled = false
         var recordClicked = false
-        var aiAssistantClicked = false
         var holdToggled = false
         var ended = false
 
@@ -94,6 +135,7 @@ class ExampleRobolectricTest {
             displayName = "Sophia",
             locationLabel = "pennsylvania",
             state = Call.STATE_ACTIVE,
+            canHold = true,
             connectTimeMillis = System.currentTimeMillis() - 56_000L
         )
 
@@ -112,7 +154,6 @@ class ExampleRobolectricTest {
                     onAddCall = {},
                     onRequestVideo = {},
                     onRecordClick = { recordClicked = true },
-                    onAiAssistantClick = { aiAssistantClicked = true },
                     onPlayDtmf = {},
                     onEndCall = {
                         ended = true
@@ -129,7 +170,8 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("live_incoming_voice_waveform").assertIsDisplayed()
         composeTestRule.onNodeWithText("Mute").assertIsDisplayed()
         composeTestRule.onNodeWithText("Record").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("call_btn_ai_assistant").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("call_btn_hold").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Hold").assertIsDisplayed()
         composeTestRule.onNodeWithText("More").assertIsDisplayed()
         composeTestRule.onNodeWithText("Speaker").assertIsDisplayed()
         composeTestRule.onNodeWithTag("call_btn_end").assertIsDisplayed()
@@ -151,18 +193,17 @@ class ExampleRobolectricTest {
         assertTrue(recordClicked)
         com.example.telecom.CallRecordingManager.setFeatureEnabled(context, true)
 
-        // 4. AI Call Assistant button
-        composeTestRule.onNodeWithTag("call_btn_ai_assistant").performClick()
-        composeTestRule.waitForIdle()
-        assertTrue(aiAssistantClicked)
-
-        // 5. More action button
-        composeTestRule.onNodeWithTag("call_btn_more").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("More call controls").assertIsDisplayed()
+        // 4. Hold button (replaced AI Call Assistant)
         composeTestRule.onNodeWithTag("call_btn_hold").performClick()
         composeTestRule.waitForIdle()
         assertTrue(holdToggled)
+
+        // 5. More action button (preserves existing controls + Call Theme)
+        composeTestRule.onNodeWithTag("call_btn_more").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("More call controls").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("more_sheet_btn_hold").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("call_btn_call_theme").assertIsDisplayed()
 
         // 6. Dial pad action button (open and close)
         composeTestRule.onNodeWithTag("call_btn_keypad").performClick()

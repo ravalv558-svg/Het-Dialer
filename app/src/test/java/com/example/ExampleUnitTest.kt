@@ -375,8 +375,8 @@ class ExampleUnitTest {
 
         val defaultSession = com.example.telecom.CallRecordingSessionState()
         assertTrue(defaultSession.isFeatureEnabled)
-        assertFalse(defaultSession.announceConsentEnabled) // Silent mode ON by default
-        assertTrue(defaultSession.silentInstantStartEnabled) // Instant 1-tap start ON by default
+        assertTrue(defaultSession.announceConsentEnabled) // Audible recording announcement ON by default
+        assertFalse(defaultSession.silentInstantStartEnabled) // Consent confirmation dialog always required
         assertFalse(defaultSession.autoSpeakerForAcousticCapture)
         assertEquals(
             com.example.telecom.CallRecordingStorageLocation.APP_INTERNAL_PRIVATE,
@@ -613,7 +613,11 @@ class ExampleUnitTest {
         assertTrue(unavailableSources.contains("VOICE_DOWNLINK"))
         assertTrue(unavailableSources.contains("CAPTURE_AUDIO_OUTPUT"))
         assertTrue(unavailableSources.contains("VOICE_RECOGNITION"))
-        assertTrue(gujaratiRestriction.contains("Android 17"))
+        assertFalse(unavailableSources.contains("Motorola"))
+        assertFalse(unavailableSources.contains("Android 17"))
+        assertTrue(gujaratiRestriction.contains("Android"))
+        assertFalse(gujaratiRestriction.contains("Motorola"))
+        assertFalse(gujaratiRestriction.contains("Android 17"))
         assertTrue(gujaratiRestriction.contains("VOICE_DOWNLINK"))
 
         // 4. Verify 8-part diagnostics state fields in AiAssistantUiState
@@ -1770,7 +1774,7 @@ class ExampleUnitTest {
             com.example.telecom.ColorInCallService.CHANNEL_INCOMING_CALL_ID
         )
         assertEquals(
-            "het_phone_ongoing_call_v4",
+            "het_phone_ongoing_call_v5",
             com.example.telecom.ColorInCallService.CHANNEL_ONGOING_CALL_ID
         )
 

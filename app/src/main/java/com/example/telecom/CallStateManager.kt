@@ -51,7 +51,8 @@ object CallStateManager {
         val displayName: String?,
         val location: String?,
         val photoUri: String?,
-        val isBlocked: Boolean
+        val isBlocked: Boolean,
+        val customRingtoneUri: String? = null
     )
 
     private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
@@ -106,6 +107,9 @@ object CallStateManager {
     val hasUserMinimizedCurrentCall: StateFlow<Boolean> = _hasUserMinimizedCurrentCall.asStateFlow()
 
     private var toneGenerator: ToneGenerator? = null
+    private val releaseToneGeneratorRunnable = Runnable {
+        releaseToneGenerator()
+    }
 
     fun markCallUiMinimizedByUser() {
         _hasUserMinimizedCurrentCall.value = true
@@ -114,6 +118,34 @@ object CallStateManager {
     fun resetMinimizedStateForNewCall() {
         _hasUserMinimizedCurrentCall.value = false
     }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun setActiveCallUiStateForTesting(state: ActiveCallUiState?) {
+        _activeCallUiState.value = state
+    }
+
+    private val pendingDisconnectCallIds = HashMap<String, Long>()
+
+    @androidx.annotation.VisibleForTesting
+    internal fun resetMultiCallStateForTesting() {
+        activeCalls.clear()
+        registeredCallbackCalls.clear()
+        pendingDisconnectCallIds.clear()
+        lastRejectedCallHash = 0
+        lastRejectedAtMs = 0L
+        _activeCallUiState.value = null
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun setTrackedCallsForTesting(calls: List<Call>) {
+        activeCalls.clear()
+        activeCalls.addAll(calls)
+        pendingDisconnectCallIds.clear()
+        syncUiState()
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun trackedCallsSnapshotForTesting(): List<Call> = activeCalls.toList()
 
     fun setIncomingPresentationMode(mode: IncomingCallPresentationMode) {
         _incomingPresentationMode.value = mode
@@ -155,8 +187,11 @@ object CallStateManager {
             service.requestPresentActiveCallUi()
             return
         }
+        if (currentCall?.isRinging == true) {
+            return
+        }
         val ctx = context ?: inCallService ?: return
-        launchFullScreenInCallActivityIntent(ctx, isRinging = currentCall?.isRinging == true)
+        launchFullScreenInCallActivityIntent(ctx, isRinging = false)
     }
 
     fun launchFullScreenInCallActivityIntent(context: Context, isRinging: Boolean = false): Boolean {
@@ -168,6 +203,12 @@ object CallStateManager {
         lastInCallLaunchElapsedMs = nowElapsed
 
         val intent = Intent(context, InCallActivity::class.java).apply {
+            action = if (isRinging) {
+                InCallActivity.ACTION_OPEN_INCOMING_FROM_NOTIFICATION
+            } else {
+                InCallActivity.ACTION_OPEN_ACTIVE_CALL
+            }
+            putExtra(InCallActivity.EXTRA_USER_TAPPED_INCOMING_NOTIFICATION, isRinging)
             putExtra(
                 InCallActivity.EXTRA_INITIAL_INCOMING_MODE,
                 IncomingCallPresentationMode.FULL_SCREEN.name
@@ -246,6 +287,20 @@ object CallStateManager {
         (inCallService as? ColorInCallService)?.onBannerDismissedBySwipeUp()
     }
 
+    /**
+     * Called if the system removes or swipes away the ringing incoming-call notification
+     * (via Notification deleteIntent) while the call is still ringing. Restores the
+     * notification in the shade without re-popping the heads-up banner.
+     */
+    fun onIncomingNotificationDismissedFromShade() {
+        val current = _activeCallUiState.value
+        val hasRinging = (current != null && (current.isRinging || current.isWaitingCallRinging)) ||
+            activeCalls.any { getCallStateCompat(it) == Call.STATE_RINGING }
+        if (!hasRinging) return
+        _isBannerDismissedBySwipe.value = true
+        (inCallService as? ColorInCallService)?.onIncomingNotificationDismissedBySwipe()
+    }
+
     fun setInCallActivityVisible(visible: Boolean, activityToken: Int = 0) {
         if (visible) {
             if (activityToken != 0) {
@@ -284,11 +339,30 @@ object CallStateManager {
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
+    internal fun resolveStableCallId(call: Call): String {
+        val identity = System.identityHashCode(call)
+        val handle = try {
+            call.details?.handle?.toString()?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        }
+        return if (handle != null) "$handle#$identity" else identity.toString()
+    }
+
     private val callCallback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) {
+            val callId = resolveStableCallId(call)
+            inCallService?.applicationContext?.let { appCtx ->
+                CallSettingsController.onCallStateTransition(appCtx, callId, state)
+            }
             if (state == Call.STATE_DISCONNECTED) {
                 unregisterCallCallbackSafe(call)
                 activeCalls.remove(call)
+                pendingDisconnectCallIds.remove(callId)
+                CallRecordingManager.dismissPendingConsentPrompt(callId)
+                if (activeCalls.isEmpty()) {
+                    releaseToneGenerator()
+                }
             }
             updateProximitySensorRegistration()
             syncUiState()
@@ -300,8 +374,17 @@ object CallStateManager {
         }
 
         override fun onCallDestroyed(call: Call) {
+            val callId = resolveStableCallId(call)
+            inCallService?.applicationContext?.let { appCtx ->
+                CallSettingsController.onCallEndedOrRemoved(appCtx, callId)
+            }
             unregisterCallCallbackSafe(call)
             activeCalls.remove(call)
+            pendingDisconnectCallIds.remove(callId)
+            CallRecordingManager.dismissPendingConsentPrompt(callId)
+            if (activeCalls.isEmpty()) {
+                releaseToneGenerator()
+            }
             updateProximitySensorRegistration()
             syncUiState()
         }
@@ -389,14 +472,18 @@ object CallStateManager {
             inCallService = null
         }
         releaseProximityResources()
+        releaseToneGenerator()
         activeCalls.forEach {
             unregisterCallCallbackSafe(it)
         }
         registeredCallbackCalls.clear()
         activeCalls.clear()
         audioEndpointRouter.reset()
+        pendingDisconnectCallIds.clear()
         CallRecordingManager.stopRecording(reason = "Call ended — recording stopped.")
+        CallRecordingManager.clearAutoRecordTrackingForCall()
         AiCallAssistantManager.stopSession()
+        CallSettingsController.clearAllCallHapticTracking()
         isRecordingActiveState = false
         activeInCallActivityToken = 0
         _isBannerDismissedBySwipe.value = false
@@ -471,42 +558,79 @@ object CallStateManager {
         val appContext = context.applicationContext
         val rawNumber = extractCallNumber(call)
         val repo = DialerRepository(appContext)
+        val callId = resolveStableCallId(call)
+        val initialState = getCallStateCompat(call)
+        val isRinging = initialState == Call.STATE_RINGING
 
-        // Check if incoming call is from a blocked number
-        if (getCallStateCompat(call) == Call.STATE_RINGING && rawNumber.isNotBlank()) {
-            val blocked = try {
-                repo.isNumberBlockedSync(rawNumber)
-            } catch (_: Throwable) {
-                false
-            }
-            if (blocked) {
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        call.reject(Call.REJECT_REASON_UNWANTED)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        call.reject(false, null)
-                    }
-                    return
-                } catch (_: Exception) {
-                }
+        // Fast in-memory check only on main thread; full disk/BlockedNumberContract check runs on Dispatchers.IO.
+        if (isRinging && rawNumber.isNotBlank() && callerCache[rawNumber]?.isBlocked == true) {
+            CallSettingsController.markCallAutoRejectedBlocked(callId)
+            if (rejectBlockedCallSafely(call)) {
+                return
             }
         }
 
+        CallSettingsController.registerCallInitialState(callId, initialState)
         if (!activeCalls.contains(call)) {
             activeCalls.add(call)
         }
         registerCallCallbackOnce(call)
 
         // Immediately publish initial call state so ColorInCallService can post the foreground
-        // notification and launch InCallActivity in 0ms without waiting on ContentResolver I/O.
+        // notification and launch InCallActivity in 0ms without waiting on ContentResolver/disk I/O.
         _isBannerDismissedBySwipe.value = false
         _hasUserMinimizedCurrentCall.value = false
         _incomingPresentationMode.value = IncomingCallPresentationMode.FULL_SCREEN
         updateProximitySensorRegistration()
         syncUiState()
 
+        if (isRinging && rawNumber.isNotBlank()) {
+            checkBlockedNumberAsync(appContext, call, rawNumber, repo)
+        }
         triggerCallerLookupIfNeeded(appContext, rawNumber, repo)
+    }
+
+    private fun rejectBlockedCallSafely(call: Call): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                call.reject(Call.REJECT_REASON_UNWANTED)
+            } else {
+                @Suppress("DEPRECATION")
+                call.reject(false, null)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun checkBlockedNumberAsync(
+        appContext: Context,
+        call: Call,
+        rawNumber: String,
+        repo: DialerRepository
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val blocked = try {
+                repo.isNumberBlockedSync(rawNumber)
+            } catch (_: Throwable) {
+                false
+            }
+            if (!blocked) return@launch
+            mainHandler.post {
+                if (activeCalls.contains(call) && getCallStateCompat(call) == Call.STATE_RINGING) {
+                    CallSettingsController.markCallAutoRejectedBlocked(resolveStableCallId(call))
+                    rejectBlockedCallSafely(call)
+                    unregisterCallCallbackSafe(call)
+                    activeCalls.remove(call)
+                    if (activeCalls.isEmpty()) {
+                        releaseToneGenerator()
+                    }
+                    updateProximitySensorRegistration()
+                    syncUiState()
+                }
+            }
+        }
     }
 
     private fun triggerCallerLookupIfNeeded(
@@ -565,8 +689,17 @@ object CallStateManager {
     }
 
     fun onCallRemoved(call: Call) {
+        val callId = resolveStableCallId(call)
+        inCallService?.applicationContext?.let { appCtx ->
+            CallSettingsController.onCallEndedOrRemoved(appCtx, callId)
+        }
         unregisterCallCallbackSafe(call)
         activeCalls.remove(call)
+        pendingDisconnectCallIds.remove(callId)
+        CallRecordingManager.dismissPendingConsentPrompt(callId)
+        if (activeCalls.isEmpty()) {
+            releaseToneGenerator()
+        }
         updateProximitySensorRegistration()
         syncUiState()
     }
@@ -660,6 +793,7 @@ object CallStateManager {
             if (isRecordingActiveState) {
                 CallRecordingManager.stopRecording(reason = "Call ended — recording stopped.")
             }
+            CallRecordingManager.clearAutoRecordTrackingForCall()
             isRecordingActiveState = false
             AiCallAssistantManager.stopSession()
             LiveIncomingVoiceWaveformController.stopMonitoring()
@@ -675,6 +809,7 @@ object CallStateManager {
             if (isRecordingActiveState) {
                 CallRecordingManager.stopRecording(reason = "Call ended — recording stopped.")
             }
+            CallRecordingManager.clearAutoRecordTrackingForCall()
             isRecordingActiveState = false
             AiCallAssistantManager.stopSession()
             LiveIncomingVoiceWaveformController.stopMonitoring()
@@ -700,9 +835,10 @@ object CallStateManager {
             triggerCallerLookupIfNeeded(inCallService?.applicationContext, rawNumber)
         }
         val cachedMeta = callerCache[rawNumber]
-        val callerName = cachedMeta?.displayName
-            ?: details?.contactDisplayName?.takeIf { it.isNotBlank() }
-            ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
+        val callerName = resolveCallerDisplayNameCompat(
+            cachedDisplayName = cachedMeta?.displayName,
+            details = details
+        )
         val locationLabel = cachedMeta?.location
         val platformPhotoUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             details?.contactPhotoUri?.toString()?.takeIf { it.isNotBlank() }
@@ -712,8 +848,7 @@ object CallStateManager {
         val photoUri = cachedMeta?.photoUri?.takeIf { it.isNotBlank() } ?: platformPhotoUri
 
         val capabilities = details?.callCapabilities ?: 0
-        val canHold = (capabilities and Call.Details.CAPABILITY_SUPPORT_HOLD) != 0 ||
-            (capabilities and Call.Details.CAPABILITY_HOLD) != 0
+        val canHold = evaluateCallHoldCapability(capabilities)
         val canMute = (capabilities and Call.Details.CAPABILITY_MUTE) != 0 || true
         val supportsVideo =
             (capabilities and Call.Details.CAPABILITY_SUPPORTS_VT_LOCAL_BIDIRECTIONAL) != 0 &&
@@ -756,9 +891,14 @@ object CallStateManager {
 
         val isUnknown = rawNumber.isBlank() || callerName.isNullOrBlank()
         val isBlocked = cachedMeta?.isBlocked == true
+        val accountHandle = details?.accountHandle
+        val resolvedSimLabel = inCallService?.applicationContext?.let { serviceCtx ->
+            DualSimManager.resolveCallSimLabel(serviceCtx, accountHandle)
+        }
+        val resolvedPhoneAccountId = accountHandle?.id?.takeIf { it.isNotBlank() }
 
         _activeCallUiState.value = ActiveCallUiState(
-            callId = details?.handle?.toString() ?: primary.hashCode().toString(),
+            callId = resolveStableCallId(primary),
             number = formattedNumber,
             displayName = callerName,
             photoUri = photoUri,
@@ -792,24 +932,65 @@ object CallStateManager {
             },
             isNearEar = isNearEarState,
             isRecordingActive = isRecordingActiveState,
-            statusMessage = transientStatusMessage
+            statusMessage = transientStatusMessage,
+            customRingtoneUri = cachedMeta?.customRingtoneUri,
+            simLabel = resolvedSimLabel,
+            phoneAccountId = resolvedPhoneAccountId
         )
+
+        if (state == Call.STATE_ACTIVE) {
+            inCallService?.applicationContext?.let { serviceCtx ->
+                val currentUi = _activeCallUiState.value
+                if (currentUi != null) {
+                    CallRecordingManager.maybeStartAutoRecordingForActiveCall(
+                        context = serviceCtx,
+                        callId = currentUi.callId,
+                        phoneNumber = rawNumber.ifBlank { currentUi.number },
+                        displayName = callerName,
+                        isIncoming = isIncoming,
+                        isUnknownNumber = isUnknown,
+                        simLabel = resolvedSimLabel ?: "SIM"
+                    )
+                }
+            }
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal var foregroundRecordingPromoterOverrideForTesting: ((Boolean) -> Boolean)? = null
+
+    fun prepareForegroundServiceForRecording(enable: Boolean): Boolean {
+        foregroundRecordingPromoterOverrideForTesting?.let { return it(enable) }
+        val service = inCallService as? ColorInCallService ?: return false
+        return service.ensureMicrophoneForegroundForRecording(enable)
     }
 
     fun setRecordingActiveState(active: Boolean) {
         if (isRecordingActiveState != active) {
             isRecordingActiveState = active
-            syncUiState()
+            if (selectPrimaryCall() != null) {
+                syncUiState()
+            } else {
+                _activeCallUiState.value = _activeCallUiState.value?.copy(isRecordingActive = active)
+            }
         }
     }
 
     fun showStatusMessage(message: String) {
         transientStatusMessage = message
-        syncUiState()
+        if (selectPrimaryCall() != null) {
+            syncUiState()
+        } else {
+            _activeCallUiState.value = _activeCallUiState.value?.copy(statusMessage = message)
+        }
         mainHandler.postDelayed({
             if (transientStatusMessage == message) {
                 transientStatusMessage = null
-                syncUiState()
+                if (selectPrimaryCall() != null) {
+                    syncUiState()
+                } else {
+                    _activeCallUiState.value = _activeCallUiState.value?.copy(statusMessage = null)
+                }
             }
         }, 3400L)
     }
@@ -904,7 +1085,13 @@ object CallStateManager {
     }
 
     @Suppress("DEPRECATION")
-    private fun tryAcceptRingingCallViaTelecomManager(ctx: Context): Boolean {
+    internal fun tryAcceptRingingCallViaTelecomManager(
+        ctx: Context,
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): Boolean {
+        if (sdkInt < Build.VERSION_CODES.O) {
+            return false
+        }
         return try {
             if (ContextCompat.checkSelfPermission(
                     ctx,
@@ -927,13 +1114,18 @@ object CallStateManager {
     }
 
     @Suppress("DEPRECATION")
-    private fun tryEndCallViaTelecomManager(ctx: Context): Boolean {
+    internal fun tryEndCallViaTelecomManager(
+        ctx: Context,
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): Boolean {
+        if (sdkInt < Build.VERSION_CODES.P) {
+            return false
+        }
         return try {
             if (ContextCompat.checkSelfPermission(
                     ctx,
                     Manifest.permission.ANSWER_PHONE_CALLS
-                ) == PackageManager.PERMISSION_GRANTED &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ) == PackageManager.PERMISSION_GRANTED
             ) {
                 val tm = ctx.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
                 tm?.endCall() == true
@@ -981,20 +1173,68 @@ object CallStateManager {
         }
     }
 
+    /**
+     * Returns `true` when at least one other live Telecom call exists besides [excludingCallId].
+     * Used by [InCallActivity] so ending one call in a multi-call session keeps the in-call UI open
+     * for the remaining active/held/waiting call instead of prematurely finishing the Activity.
+     */
+    fun hasOtherLiveCallsRemaining(excludingCallId: String? = null): Boolean {
+        syncCallsFromInCallService()
+        val liveCalls = activeCalls.filter { call ->
+            val st = getCallStateCompat(call)
+            st != Call.STATE_DISCONNECTED && st != Call.STATE_DISCONNECTING
+        }
+        if (liveCalls.isNotEmpty()) {
+            return if (excludingCallId.isNullOrBlank()) {
+                liveCalls.size > 1
+            } else {
+                liveCalls.any { resolveStableCallId(it) != excludingCallId }
+            }
+        }
+        val uiState = _activeCallUiState.value
+        return uiState != null && uiState.callCount > 1
+    }
+
     @Suppress("DEPRECATION")
-    fun rejectOrDisconnectCall(context: Context? = null): Boolean {
+    fun rejectOrDisconnectCall(
+        context: Context? = null,
+        targetCallId: String? = null,
+        preferRingingIfUnspecified: Boolean = false
+    ): Boolean {
         val ctx = context ?: inCallService?.applicationContext
         syncCallsFromInCallService()
-        val ringingCall = activeCalls.firstOrNull { getCallStateCompat(it) == Call.STATE_RINGING }
-        val call = ringingCall ?: selectPrimaryCall()
+
+        val call = when {
+            !targetCallId.isNullOrBlank() -> {
+                activeCalls.firstOrNull { resolveStableCallId(it) == targetCallId }
+                    ?: selectPrimaryCall()
+            }
+            preferRingingIfUnspecified -> {
+                activeCalls.firstOrNull { getCallStateCompat(it) == Call.STATE_RINGING }
+                    ?: selectPrimaryCall()
+            }
+            else -> {
+                selectPrimaryCall()
+                    ?: activeCalls.firstOrNull { getCallStateCompat(it) == Call.STATE_RINGING }
+            }
+        }
 
         val nowMs = System.currentTimeMillis()
-        val targetHash = call?.hashCode() ?: 0
-        if (targetHash != 0 && targetHash == lastRejectedCallHash && (nowMs - lastRejectedAtMs) < 400L) {
-            return true
+        val resolvedTargetId = call?.let { resolveStableCallId(it) }
+        if (resolvedTargetId != null) {
+            val previousAttemptMs = pendingDisconnectCallIds[resolvedTargetId]
+            if (previousAttemptMs != null && (nowMs - previousAttemptMs) < 1200L) {
+                return true
+            }
+            pendingDisconnectCallIds[resolvedTargetId] = nowMs
+        } else {
+            val targetHash = call?.hashCode() ?: 0
+            if (targetHash != 0 && targetHash == lastRejectedCallHash && (nowMs - lastRejectedAtMs) < 400L) {
+                return true
+            }
+            lastRejectedCallHash = targetHash
+            lastRejectedAtMs = nowMs
         }
-        lastRejectedCallHash = targetHash
-        lastRejectedAtMs = nowMs
 
         var handled = false
         if (call != null) {
@@ -1040,7 +1280,7 @@ object CallStateManager {
                                 call.disconnect()
                             } catch (_: Throwable) {
                             }
-                            if (ctx != null) {
+                            if (ctx != null && !hasOtherLiveCallsRemaining(excludingCallId = resolvedTargetId)) {
                                 tryEndCallViaTelecomManager(ctx)
                             }
                         }
@@ -1068,7 +1308,7 @@ object CallStateManager {
             }
         }
 
-        if (!handled && ctx != null) {
+        if (!handled && ctx != null && !hasOtherLiveCallsRemaining(excludingCallId = resolvedTargetId)) {
             handled = tryEndCallViaTelecomManager(ctx)
             if (!handled) {
                 showStatusMessage("Unable to end call: please check default Phone app permissions.")
@@ -1224,19 +1464,53 @@ object CallStateManager {
         audioEndpointRouter.toggleBluetoothSmart(service = inCallService)
     }
 
+    data class CallHoldDecision(
+        val canExecute: Boolean,
+        val shouldUnhold: Boolean,
+        val explanationMessage: String? = null
+    )
+
+    fun evaluateCallHoldCapability(callCapabilities: Int): Boolean {
+        return (callCapabilities and Call.Details.CAPABILITY_HOLD) != 0
+    }
+
+    fun evaluateHoldAction(state: Int, callCapabilities: Int): CallHoldDecision {
+        return when {
+            state == Call.STATE_HOLDING -> CallHoldDecision(
+                canExecute = true,
+                shouldUnhold = true
+            )
+            state != Call.STATE_ACTIVE -> CallHoldDecision(
+                canExecute = false,
+                shouldUnhold = false,
+                explanationMessage = "Hold is available once the call connects."
+            )
+            !evaluateCallHoldCapability(callCapabilities) -> CallHoldDecision(
+                canExecute = false,
+                shouldUnhold = false,
+                explanationMessage = "Call hold is not supported by your device, carrier, or connection."
+            )
+            else -> CallHoldDecision(
+                canExecute = true,
+                shouldUnhold = false
+            )
+        }
+    }
+
     fun toggleHold() {
         val call = selectPrimaryCall() ?: return
         val state = getCallStateCompat(call)
-        val details = call.details
-        val capabilities = details?.callCapabilities ?: 0
-        val supportsHold = (capabilities and Call.Details.CAPABILITY_SUPPORT_HOLD) != 0 ||
-            (capabilities and Call.Details.CAPABILITY_HOLD) != 0
-        if (!supportsHold && state != Call.STATE_HOLDING) {
-            showStatusMessage("Call hold is not supported by your mobile network for this call.")
+        val capabilities = call.details?.callCapabilities ?: 0
+        val decision = evaluateHoldAction(state = state, callCapabilities = capabilities)
+        if (!decision.canExecute) {
+            showStatusMessage(
+                decision.explanationMessage
+                    ?: "Call hold is not supported by your device, carrier, or connection."
+            )
             return
         }
         try {
-            if (state == Call.STATE_HOLDING) {
+            if (decision.shouldUnhold) {
                 call.unhold()
             } else {
                 call.hold()
@@ -1307,7 +1581,22 @@ object CallStateManager {
                     }
                     toneGenerator?.startTone(toneType, 120)
                 }
+                mainHandler.removeCallbacks(releaseToneGeneratorRunnable)
+                mainHandler.postDelayed(releaseToneGeneratorRunnable, 2_500L)
             } catch (_: Exception) {
+                releaseToneGenerator()
+            }
+        }
+    }
+
+    fun releaseToneGenerator() {
+        mainHandler.removeCallbacks(releaseToneGeneratorRunnable)
+        synchronized(this@CallStateManager) {
+            try {
+                toneGenerator?.release()
+            } catch (_: Throwable) {
+            } finally {
+                toneGenerator = null
             }
         }
     }
@@ -1390,21 +1679,11 @@ object CallStateManager {
             try {
                 val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
                 if (telecomManager != null) {
-                    val sim1Handle = phoneAccountHandle ?: try {
-                        if (ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.READ_PHONE_STATE
-                            ) == PackageManager.PERMISSION_GRANTED
-                        ) {
-                            telecomManager.callCapablePhoneAccounts.firstOrNull()
-                        } else null
-                    } catch (_: Exception) {
-                        null
-                    }
-
+                    // Never silently fall back to callCapablePhoneAccounts.firstOrNull() (SIM 1).
+                    // When phoneAccountHandle is null, Android Telecom applies the system default.
                     val extras = Bundle().apply {
-                        if (sim1Handle != null) {
-                            putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, sim1Handle)
+                        if (phoneAccountHandle != null) {
+                            putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, phoneAccountHandle)
                         }
                         if (isVideo) {
                             putInt(
@@ -1423,13 +1702,16 @@ object CallStateManager {
             } catch (e: Exception) {
                 try {
                     val callIntent = Intent(Intent.ACTION_CALL, uri).apply {
+                        if (phoneAccountHandle != null) {
+                            putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, phoneAccountHandle)
+                        }
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     context.startActivity(callIntent)
                     presentOptimisticOutgoingCallUi(context, clean, isVideo)
                     return
                 } catch (_: Exception) {
-                    onError("Unable to place call: ${e.localizedMessage ?: "Check SIM 1 status"}")
+                    onError("Unable to place call: ${e.localizedMessage ?: "Check SIM and network status"}")
                     return
                 }
             }
@@ -1479,9 +1761,96 @@ object CallStateManager {
         }
     }
 
+    fun isGoogleMeetInstalled(context: Context): Boolean {
+        return try {
+            val duoIntent = Intent("com.google.android.apps.tachyon.action.CALL").apply {
+                data = Uri.parse("tel:0000")
+                setPackage("com.google.android.apps.tachyon")
+            }
+            duoIntent.resolveActivity(context.packageManager) != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun launchGoogleMeetVideoCall(
+        context: Context,
+        rawNumber: String,
+        onMessage: (String) -> Unit
+    ): Boolean {
+        val clean = rawNumber.trim()
+        if (clean.isEmpty()) {
+            onMessage("No phone number available for video call.")
+            return false
+        }
+        return try {
+            val duoIntent = Intent("com.google.android.apps.tachyon.action.CALL").apply {
+                data = Uri.parse("tel:$clean")
+                setPackage("com.google.android.apps.tachyon")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (duoIntent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(duoIntent)
+                true
+            } else {
+                onMessage("Google Meet is not installed or does not support video calling on this device.")
+                false
+            }
+        } catch (_: Exception) {
+            onMessage("Unable to open Google Meet for this contact.")
+            false
+        }
+    }
+
+    fun isCarrierVideoSupported(context: Context): Boolean {
+        return try {
+            val hasPhoneState = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_PHONE_STATE
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasPhoneState) return false
+            val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            val accounts = tm?.callCapablePhoneAccounts.orEmpty()
+            accounts.any { handle ->
+                val acc = tm?.getPhoneAccount(handle)
+                (acc?.capabilities ?: 0) and android.telecom.PhoneAccount.CAPABILITY_VIDEO_CALLING != 0
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun launchCarrierVideoCall(
+        context: Context,
+        rawNumber: String,
+        phoneAccountHandle: PhoneAccountHandle? = null,
+        onNeedCallPermission: () -> Unit,
+        onMessage: (String) -> Unit
+    ): Boolean {
+        val clean = rawNumber.trim()
+        if (clean.isEmpty()) {
+            onMessage("No phone number available for video call.")
+            return false
+        }
+        if (isCarrierVideoSupported(context)) {
+            placeRealCall(
+                context = context,
+                rawNumber = clean,
+                phoneAccountHandle = phoneAccountHandle,
+                isVideo = true,
+                onNeedPermission = onNeedCallPermission,
+                onError = onMessage
+            )
+            return true
+        }
+        onMessage("Carrier video calling (ViLTE) is not supported on this device or SIM.")
+        return false
+    }
+
     fun launchVideoCall(
         context: Context,
         rawNumber: String,
+        phoneAccountHandle: PhoneAccountHandle? = null,
         onNeedCallPermission: () -> Unit,
         onMessage: (String) -> Unit
     ) {
@@ -1503,30 +1872,16 @@ object CallStateManager {
         } catch (_: Exception) {
         }
 
-        try {
-            val hasPhoneState = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_PHONE_STATE
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasPhoneState) {
-                val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-                val accounts = tm?.callCapablePhoneAccounts.orEmpty()
-                val videoSupported = accounts.any { handle ->
-                    val acc = tm?.getPhoneAccount(handle)
-                    (acc?.capabilities ?: 0) and android.telecom.PhoneAccount.CAPABILITY_VIDEO_CALLING != 0
-                }
-                if (videoSupported) {
-                    placeRealCall(
-                        context = context,
-                        rawNumber = clean,
-                        isVideo = true,
-                        onNeedPermission = onNeedCallPermission,
-                        onError = onMessage
-                    )
-                    return
-                }
-            }
-        } catch (_: Exception) {
+        if (isCarrierVideoSupported(context)) {
+            placeRealCall(
+                context = context,
+                rawNumber = clean,
+                phoneAccountHandle = phoneAccountHandle,
+                isVideo = true,
+                onNeedPermission = onNeedCallPermission,
+                onError = onMessage
+            )
+            return
         }
 
         onMessage("Video calling is unavailable: neither carrier ViLTE nor a supported video-calling app was found on this device.")
@@ -1542,6 +1897,7 @@ object CallStateManager {
         var photoUri: String? = null
         var thumbnailPhotoUri: String? = null
         var contactId: Long? = null
+        var customRingtoneUri: String? = null
         val isBlocked = try {
             repository.isNumberBlockedSync(rawNumber)
         } catch (_: Throwable) {
@@ -1563,7 +1919,8 @@ object CallStateManager {
                         ContactsContract.PhoneLookup.CONTACT_ID,
                         ContactsContract.PhoneLookup.DISPLAY_NAME,
                         ContactsContract.PhoneLookup.PHOTO_URI,
-                        ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI
+                        ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI,
+                        ContactsContract.PhoneLookup.CUSTOM_RINGTONE
                     ),
                     null,
                     null,
@@ -1575,6 +1932,7 @@ object CallStateManager {
                         val nameIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.DISPLAY_NAME)
                         val photoIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.PHOTO_URI)
                         val thumbIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI)
+                        val ringtoneIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.CUSTOM_RINGTONE)
 
                         val resolvedContactId = if (contactIdIdx >= 0 && !cursor.isNull(contactIdIdx)) {
                             cursor.getLong(contactIdIdx).takeIf { it > 0L }
@@ -1595,6 +1953,9 @@ object CallStateManager {
                         }
                         if (thumbIdx >= 0) {
                             thumbnailPhotoUri = cursor.getString(thumbIdx)?.takeIf { it.isNotBlank() }
+                        }
+                        if (ringtoneIdx >= 0) {
+                            customRingtoneUri = cursor.getString(ringtoneIdx)?.takeIf { it.isNotBlank() }
                         }
                     }
                 }
@@ -1757,7 +2118,55 @@ object CallStateManager {
             displayName = displayName,
             location = location,
             photoUri = photoUri,
-            isBlocked = isBlocked
+            isBlocked = isBlocked,
+            customRingtoneUri = customRingtoneUri
         )
+    }
+
+    /**
+     * Resolves the caller's display name safely across Android 7.0 (API 24) through API 36+.
+     * Guards [Call.Details.getContactDisplayName] (added in API 30 / Android 11) so Android 7-10
+     * devices never throw [NoSuchMethodError], while falling back to cached contact lookups and
+     * [Call.Details.getCallerDisplayName] (API 23+).
+     */
+    internal fun resolveCallerDisplayNameCompat(
+        cachedDisplayName: String?,
+        details: Call.Details?,
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): String? {
+        return resolveCallerDisplayNameCompat(
+            cachedDisplayName = cachedDisplayName,
+            contactDisplayNameProvider = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    details?.contactDisplayName
+                } else {
+                    null
+                }
+            },
+            callerDisplayNameProvider = { details?.callerDisplayName },
+            sdkInt = sdkInt
+        )
+    }
+
+    internal fun resolveCallerDisplayNameCompat(
+        cachedDisplayName: String?,
+        contactDisplayNameProvider: () -> String?,
+        callerDisplayNameProvider: () -> String?,
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): String? {
+        cachedDisplayName?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        if (sdkInt >= Build.VERSION_CODES.R) {
+            val api30ContactName = try {
+                contactDisplayNameProvider()?.trim()?.takeIf { it.isNotEmpty() }
+            } catch (_: Throwable) {
+                null
+            }
+            if (api30ContactName != null) return api30ContactName
+        }
+        return try {
+            callerDisplayNameProvider()?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        }
     }
 }

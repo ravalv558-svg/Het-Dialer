@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppIconManager
 import com.example.data.CallScreenWallpaperManager
 import com.example.data.PersonalizationManager
 import com.example.model.PersonalizationCategory
@@ -106,8 +107,9 @@ fun PersonalizationStudioHost(
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(context) {
-        PersonalizationManager.ensureInitialized(context)
-        CallScreenWallpaperManager.ensureInitialized(context)
+        PersonalizationManager.ensureInitializedAsync(context)
+        CallScreenWallpaperManager.ensureInitializedAsync(context)
+        AppIconManager.ensureInitializedAndRecoverAsync(context)
         PersonalizationManager.syncDraftToApplied()
     }
 
@@ -187,10 +189,13 @@ fun PersonalizationStudioHost(
                         onSaveThemeClick = { showSaveThemeDialog = true },
                         onResetClick = { showResetConfirmDialog = true },
                         onApplyEverywhereClick = {
-                            PersonalizationManager.applyEverywhere(context)
-                            onAppliedEverywhere()
-                            showMessage("Theme applied everywhere across HET Phone")
-                        }
+                            coroutineScope.launch {
+                                PersonalizationManager.applyEverywhereAsync(context)
+                                onAppliedEverywhere()
+                                showMessage("Theme applied everywhere across HET Dialer")
+                            }
+                        },
+                        onShowMessage = showMessage
                     )
                 } else {
                     StudioCategoryDetailScaffold(
@@ -199,9 +204,11 @@ fun PersonalizationStudioHost(
                         savedThemes = savedThemes,
                         onBackToDashboard = { selectedCategoryId = null },
                         onApplyEverywhereClick = {
-                            PersonalizationManager.applyEverywhere(context)
-                            onAppliedEverywhere()
-                            showMessage("Applied ${category.title} changes everywhere")
+                            coroutineScope.launch {
+                                PersonalizationManager.applyEverywhereAsync(context)
+                                onAppliedEverywhere()
+                                showMessage("Applied ${category.title} changes everywhere")
+                            }
                         },
                         onOpenSaveDialog = { showSaveThemeDialog = true },
                         onShowMessage = showMessage
@@ -218,17 +225,19 @@ fun PersonalizationStudioHost(
             } ?: "My Liquid Glass ${savedThemes.size + 1}",
             onDismiss = { showSaveThemeDialog = false },
             onConfirmSave = { themeName ->
-                val result = PersonalizationManager.saveCustomTheme(
-                    context = context,
-                    themeName = themeName
-                )
-                result.onSuccess { saved ->
-                    PersonalizationManager.applyEverywhere(context)
-                    showSaveThemeDialog = false
-                    onAppliedEverywhere()
-                    showMessage("Saved & applied \"${saved.name}\"")
-                }.onFailure { err ->
-                    showMessage(err.localizedMessage ?: "Please enter a valid theme name")
+                coroutineScope.launch {
+                    val result = PersonalizationManager.saveCustomThemeAsync(
+                        context = context,
+                        themeName = themeName
+                    )
+                    result.onSuccess { saved ->
+                        PersonalizationManager.applyEverywhereAsync(context)
+                        showSaveThemeDialog = false
+                        onAppliedEverywhere()
+                        showMessage("Saved & applied \"${saved.name}\"")
+                    }.onFailure { err ->
+                        showMessage(err.localizedMessage ?: "Please enter a valid theme name")
+                    }
                 }
             }
         )
@@ -252,11 +261,12 @@ fun PersonalizationStudioHost(
             confirmButton = {
                 Button(
                     onClick = {
-                        PersonalizationManager.resetToDefault(context)
-                        CallScreenWallpaperManager.resetToDefault(context)
-                        showResetConfirmDialog = false
-                        onAppliedEverywhere()
-                        showMessage("Personalization reset to HET Default")
+                        coroutineScope.launch {
+                            PersonalizationManager.resetToDefaultAsync(context)
+                            showResetConfirmDialog = false
+                            onAppliedEverywhere()
+                            showMessage("Personalization reset to HET Default")
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ColorOsRed),
                     modifier = Modifier.testTag("reset_default_confirm_btn")
@@ -281,7 +291,8 @@ private fun StudioDashboardContent(
     onSelectCategory: (PersonalizationCategory) -> Unit,
     onSaveThemeClick: () -> Unit,
     onResetClick: () -> Unit,
-    onApplyEverywhereClick: () -> Unit
+    onApplyEverywhereClick: () -> Unit,
+    onShowMessage: (String) -> Unit
 ) {
     val isDark = isPersonalizationDark(config)
     val fontFamily = remember(config.typography.fontFamily) {
@@ -332,7 +343,7 @@ private fun StudioDashboardContent(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to HET Phone",
+                            contentDescription = "Back to HET Dialer",
                             tint = textPrimary
                         )
                     }
@@ -370,7 +381,7 @@ private fun StudioDashboardContent(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Settings,
-                            contentDescription = "Phone Settings",
+                            contentDescription = "HET Dialer Settings",
                             tint = textPrimary
                         )
                     }
@@ -485,6 +496,13 @@ private fun StudioDashboardContent(
                     }
                 }
             }
+
+            // 5. Embedded Custom App Icon Section
+            AppIconSectionCard(
+                config = config,
+                columns = columns,
+                onShowMessage = onShowMessage
+            )
 
             Spacer(modifier = Modifier.height(16.dp))
         }

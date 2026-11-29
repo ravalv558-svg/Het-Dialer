@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
@@ -30,6 +32,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +43,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CallScreenWallpaperManager
@@ -52,9 +56,12 @@ import com.example.model.CallDirectionIconStyle
 import com.example.model.CallHistoryLayoutStyle
 import com.example.model.ContactHeaderStyle
 import com.example.model.DialpadButtonVisualStyle
+import com.example.model.DialpadCallButtonStyle
 import com.example.model.IncomingCallLayoutStyle
 import com.example.model.OutgoingCallLayoutStyle
 import com.example.model.PersonalizationConfig
+import com.example.ui.components.DialpadCallButtonVisual
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private enum class ActiveColorTarget(val label: String) {
@@ -71,25 +78,28 @@ fun HomeDialerCategoryContent(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var activeColorTarget by remember { mutableStateOf<ActiveColorTarget?>(null) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val result = PersonalizationManager.importAppBackgroundPhotoUri(context, uri)
-            result.onSuccess { persistedUri ->
-                PersonalizationManager.updateDraft {
-                    it.copy(
-                        homeDialer = it.homeDialer.copy(
-                            backgroundStyle = AppBackgroundStyle.CUSTOM_PHOTO,
-                            customBackgroundPhotoUri = persistedUri
+            coroutineScope.launch {
+                val result = PersonalizationManager.importAppBackgroundPhotoUriAsync(context, uri)
+                result.onSuccess { persistedUri ->
+                    PersonalizationManager.updateDraft {
+                        it.copy(
+                            homeDialer = it.homeDialer.copy(
+                                backgroundStyle = AppBackgroundStyle.CUSTOM_PHOTO,
+                                customBackgroundPhotoUri = persistedUri
+                            )
                         )
-                    )
+                    }
+                    onShowMessage("Background photo updated in preview")
+                }.onFailure { err ->
+                    onShowMessage(err.localizedMessage ?: "Failed to load selected photo")
                 }
-                onShowMessage("Background photo updated in preview")
-            }.onFailure { err ->
-                onShowMessage(err.localizedMessage ?: "Failed to load selected photo")
             }
         }
     }
@@ -99,6 +109,11 @@ fun HomeDialerCategoryContent(
             config = config,
             initialMode = PreviewMode.DIALER,
             showCustomizeButton = false
+        )
+
+        CallButtonStyleSectionCard(
+            config = config,
+            onShowMessage = onShowMessage
         )
 
         LiquidGlassCard(config = config) {
@@ -299,6 +314,265 @@ fun HomeDialerCategoryContent(
                 activeColorTarget = null
             }
         )
+    }
+}
+
+@Composable
+private fun CallButtonStyleSectionCard(
+    config: PersonalizationConfig,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val isDark = isPersonalizationDark(config)
+    val selectedStyle = config.homeDialer.callButtonStyle
+    val accent = if (config.useCustomColors) config.primaryColor else Color(0xFF0A84FF)
+
+    LiquidGlassCard(
+        config = config,
+        highlightAccent = accent,
+        modifier = Modifier.testTag("call_button_style_section")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Call Button Style",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("call_button_style_section_title")
+                )
+                Text(
+                    text = "Preview, choose & apply your dialpad call button",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accent.copy(alpha = if (isDark) 0.24f else 0.12f))
+                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("call_button_all_free_badge")
+            ) {
+                Text(
+                    text = "All Free",
+                    color = if (isDark) Color(0xFF93D5FF) else accent,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Live Selected Style Preview Stage
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(
+                    if (isDark) Color(0xFF0A1526).copy(alpha = 0.72f)
+                    else Color(0xFFEAF3FC).copy(alpha = 0.85f)
+                )
+                .border(
+                    width = 1.dp,
+                    color = Color.White.copy(alpha = if (isDark) 0.16f else 0.75f),
+                    shape = RoundedCornerShape(18.dp)
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .testTag("call_button_selected_preview_stage"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = "SELECTED PREVIEW",
+                    color = accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.9.sp
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = selectedStyle.label,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("call_button_selected_label")
+                )
+                Text(
+                    text = selectedStyle.subtitle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            DialpadCallButtonVisual(
+                style = selectedStyle,
+                config = config,
+                modifier = Modifier.size(width = 88.dp, height = 54.dp),
+                iconSize = 26.dp,
+                contentDescription = "Selected ${selectedStyle.label} preview"
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 2-Column Style Picker Grid
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            DialpadCallButtonStyle.entries.chunked(2).forEach { rowStyles ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowStyles.forEach { style ->
+                        val isSelected = style == selectedStyle
+                        val cardBg = when {
+                            isSelected -> accent.copy(alpha = if (isDark) 0.24f else 0.12f)
+                            isDark -> Color.White.copy(alpha = 0.05f)
+                            else -> Color.White.copy(alpha = 0.72f)
+                        }
+                        val cardBorder = if (isSelected) {
+                            accent
+                        } else {
+                            Color.White.copy(alpha = if (isDark) 0.14f else 0.70f)
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(cardBg)
+                                .border(
+                                    width = if (isSelected) 1.8.dp else 1.dp,
+                                    color = cardBorder,
+                                    shape = RoundedCornerShape(18.dp)
+                                )
+                                .clickable {
+                                    PersonalizationManager.updateDraft {
+                                        it.copy(homeDialer = it.homeDialer.copy(callButtonStyle = style))
+                                    }
+                                }
+                                .padding(10.dp)
+                                .testTag("call_button_style_option_${style.name.lowercase()}"),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                DialpadCallButtonVisual(
+                                    style = style,
+                                    config = config,
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .size(width = 76.dp, height = 42.dp),
+                                    iconSize = 20.dp,
+                                    contentDescription = null
+                                )
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(20.dp)
+                                            .clip(androidx.compose.foundation.shape.CircleShape)
+                                            .background(accent),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "Selected",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = style.label,
+                                color = if (isSelected) {
+                                    if (isDark) Color(0xFF93D5FF) else accent
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = style.subtitle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (rowStyles.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Apply & Reset to Default actions
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            LiquidGlassActionChip(
+                label = "Reset Default",
+                icon = Icons.Default.Refresh,
+                config = config,
+                isPrimary = false,
+                onClick = {
+                    val currentApplied = PersonalizationManager.appliedConfig.value
+                    val resetApplied = currentApplied.copy(
+                        homeDialer = currentApplied.homeDialer.copy(
+                            callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE
+                        )
+                    )
+                    PersonalizationManager.updateDraft {
+                        config.copy(
+                            homeDialer = config.homeDialer.copy(
+                                callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE
+                            )
+                        )
+                    }
+                    coroutineScope.launch {
+                        PersonalizationManager.applyEverywhereAsync(context, resetApplied)
+                        onShowMessage("Call button reset to Classic Phone")
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("call_button_reset_btn")
+            )
+            LiquidGlassActionChip(
+                label = "Apply Style",
+                icon = Icons.Default.CheckCircle,
+                config = config,
+                isPrimary = true,
+                onClick = {
+                    val appliedLabel = selectedStyle.label
+                    coroutineScope.launch {
+                        PersonalizationManager.applyEverywhereAsync(context)
+                        onShowMessage("Applied $appliedLabel call button")
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("call_button_apply_btn")
+            )
+        }
     }
 }
 
@@ -633,26 +907,30 @@ fun CallScreenWallpaperSyncCard(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val wallpaperConfig by CallScreenWallpaperManager.appliedConfig.collectAsState()
 
     val photoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            CallScreenWallpaperManager.importAndPersistPhotoUri(context, uri)
-                .onSuccess { persisted ->
-                    CallScreenWallpaperManager.applyWallpaperToAllCalls(
-                        context,
-                        wallpaperConfig.copy(
-                            type = CallWallpaperType.PHOTO,
-                            mediaUri = persisted
+            val currentCfg = wallpaperConfig
+            coroutineScope.launch {
+                CallScreenWallpaperManager.importAndPersistPhotoUriAsync(context, uri)
+                    .onSuccess { persisted ->
+                        CallScreenWallpaperManager.applyWallpaperToAllCallsAsync(
+                            context,
+                            currentCfg.copy(
+                                type = CallWallpaperType.PHOTO,
+                                mediaUri = persisted
+                            )
                         )
-                    )
-                    onShowMessage("Call wallpaper photo applied to all calls")
-                }
-                .onFailure { err ->
-                    onShowMessage(err.localizedMessage ?: "Failed to load call wallpaper")
-                }
+                        onShowMessage("Call wallpaper photo applied to all calls")
+                    }
+                    .onFailure { err ->
+                        onShowMessage(err.localizedMessage ?: "Failed to load call wallpaper")
+                    }
+            }
         }
     }
 
@@ -682,8 +960,10 @@ fun CallScreenWallpaperSyncCard(
                 modifier = Modifier
                     .size(28.dp)
                     .clickable {
-                        CallScreenWallpaperManager.resetToDefault(context)
-                        onShowMessage("Call screen wallpaper reset to System Default")
+                        coroutineScope.launch {
+                            CallScreenWallpaperManager.resetToDefaultAsync(context)
+                            onShowMessage("Call screen wallpaper reset to System Default")
+                        }
                     }
                     .padding(4.dp)
             )
@@ -710,14 +990,14 @@ fun CallScreenWallpaperSyncCard(
                             shape = RoundedCornerShape(14.dp)
                         )
                         .clickable {
-                            CallScreenWallpaperManager.applyWallpaperToAllCalls(
-                                context,
-                                wallpaperConfig.copy(
-                                    type = CallWallpaperType.BUILT_IN,
-                                    builtInId = preset.id
-                                )
+                            val nextCfg = wallpaperConfig.copy(
+                                type = CallWallpaperType.BUILT_IN,
+                                builtInId = preset.id
                             )
-                            onShowMessage("Applied ${preset.title} to call screens")
+                            coroutineScope.launch {
+                                CallScreenWallpaperManager.applyWallpaperToAllCallsAsync(context, nextCfg)
+                                onShowMessage("Applied ${preset.title} to call screens")
+                            }
                         }
                         .padding(6.dp),
                     contentAlignment = Alignment.BottomStart
@@ -739,10 +1019,10 @@ fun CallScreenWallpaperSyncCard(
             value = wallpaperConfig.blurRadiusDp,
             valueRange = CallScreenWallpaperManager.MIN_BLUR_DP..CallScreenWallpaperManager.MAX_BLUR_DP,
             onValueChange = { blur ->
-                CallScreenWallpaperManager.applyWallpaperToAllCalls(
-                    context,
-                    wallpaperConfig.copy(blurRadiusDp = blur)
-                )
+                val nextCfg = wallpaperConfig.copy(blurRadiusDp = blur)
+                coroutineScope.launch {
+                    CallScreenWallpaperManager.applyWallpaperToAllCallsAsync(context, nextCfg)
+                }
             },
             config = config
         )
@@ -752,10 +1032,10 @@ fun CallScreenWallpaperSyncCard(
             value = wallpaperConfig.darkenAlpha,
             valueRange = CallScreenWallpaperManager.MIN_DARKEN_ALPHA..CallScreenWallpaperManager.MAX_DARKEN_ALPHA,
             onValueChange = { alpha ->
-                CallScreenWallpaperManager.applyWallpaperToAllCalls(
-                    context,
-                    wallpaperConfig.copy(darkenAlpha = alpha)
-                )
+                val nextCfg = wallpaperConfig.copy(darkenAlpha = alpha)
+                coroutineScope.launch {
+                    CallScreenWallpaperManager.applyWallpaperToAllCallsAsync(context, nextCfg)
+                }
             },
             config = config
         )

@@ -1,15 +1,19 @@
 package com.example.telecom
 
+import android.Manifest
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -18,8 +22,11 @@ import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.CallEndpoint
 import android.telecom.InCallService
+import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
+import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.model.ActiveCallUiState
 import com.example.ui.screens.IncomingCallPresentationMode
@@ -36,9 +43,12 @@ import kotlinx.coroutines.launch
 class ColorInCallService : InCallService() {
 
     companion object {
+        private const val TAG = "ColorInCallService"
         const val CHANNEL_INCOMING_CALL_ID = "het_phone_incoming_call_high_v4"
-        const val CHANNEL_ONGOING_CALL_ID = "het_phone_ongoing_call_v4"
-        private const val NOTIFICATION_ID = 1001
+        const val CHANNEL_ONGOING_CALL_ID = "het_phone_ongoing_call_v5"
+        private const val LEGACY_CHANNEL_ONGOING_CALL_ID = "het_phone_ongoing_call_v4"
+        @VisibleForTesting
+        internal const val NOTIFICATION_ID = 1001
         private const val REQ_OPEN_ACTIVE_CALL = 2001
         private const val REQ_ANSWER_CALL = 2002
         private const val REQ_DECLINE_CALL = 2003
@@ -46,17 +56,30 @@ class ColorInCallService : InCallService() {
         private const val REQ_RESTORE_BANNER = 2005
         private const val REQ_TOGGLE_SPEAKER = 2006
         private const val REQ_TOGGLE_MUTE = 2007
+        private const val REQ_RESTORE_INCOMING_NOTIFICATION = 2008
+        private const val REQ_OPEN_INCOMING_CONTENT = 2009
 
-        fun ensureNotificationChannels(context: Context) {
+        private const val CUSTOM_INCOMING_CHANNEL_PREFIX = "${CHANNEL_INCOMING_CALL_ID}_cfg_"
+
+        /**
+         * Ensures the incoming-call and ongoing-call notification channels exist and reflect
+         * the user's selected ringtone and vibrate-on-ring preferences (plus any contact-specific
+         * custom ringtone) while strictly respecting Android NotificationChannel blocks and DND.
+         *
+         * Returns the active incoming-call channel ID to use for incoming call notifications.
+         */
+        fun ensureNotificationChannels(
+            context: Context,
+            contactCustomRingtoneUri: String? = null
+        ): String {
+            val activeIncomingChannelId = CallSettingsController.resolveActiveIncomingCallChannelId(
+                context = context,
+                contactCustomRingtoneUri = contactCustomRingtoneUri
+            )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                    ?: return
+                    ?: return activeIncomingChannelId
 
-                val ringtoneUri = try {
-                    android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
-                } catch (_: Throwable) {
-                    null
-                }
                 val ringtoneAudioAttrs = try {
                     android.media.AudioAttributes.Builder()
                         .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
@@ -66,30 +89,97 @@ class ColorInCallService : InCallService() {
                     null
                 }
 
-                // High-importance channel for incoming calls and full-screen call presentation.
-                // Never marked silent on NotificationCompat.Builder so Android SystemUI always permits
-                // fullScreenIntent execution and displays a visible incoming-call notification with
-                // working Answer and Decline controls if full-screen presentation is restricted.
-                val incomingCallChannel = NotificationChannel(
-                    CHANNEL_INCOMING_CALL_ID,
-                    "Incoming Calls",
-                    NotificationManager.IMPORTANCE_HIGH
-                ).apply {
-                    description = "Displays incoming calls, full-screen call alerts, and Answer/Decline controls"
-                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                    setBypassDnd(true)
-                    if (ringtoneUri != null && ringtoneAudioAttrs != null) {
-                        setSound(ringtoneUri, ringtoneAudioAttrs)
+                // Respect user-disabled incoming-call channel: never bypass IMPORTANCE_NONE by
+                // silently switching to a freshly enabled channel ID.
+                val existingBaseChannel = try {
+                    nm.getNotificationChannel(CHANNEL_INCOMING_CALL_ID)
+                } catch (_: Throwable) {
+                    null
+                }
+                val isBaseChannelBlockedByUser =
+                    existingBaseChannel != null && existingBaseChannel.importance == NotificationManager.IMPORTANCE_NONE
+
+                val defaultRingtoneUri = CallSettingsController.getSystemDefaultRingtoneUri()
+                if (existingBaseChannel == null) {
+                    val baseIncomingChannel = NotificationChannel(
+                        CHANNEL_INCOMING_CALL_ID,
+                        "Incoming Calls",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Displays incoming calls, heads-up call alerts, and Answer/Decline controls"
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        if (defaultRingtoneUri != null && ringtoneAudioAttrs != null) {
+                            setSound(defaultRingtoneUri, ringtoneAudioAttrs)
+                        }
+                        enableVibration(true)
+                        vibrationPattern = CallSettingsController.INCOMING_RING_VIBRATION_PATTERN
+                        setShowBadge(true)
                     }
-                    enableVibration(true)
-                    setShowBadge(true)
+                    nm.createNotificationChannel(baseIncomingChannel)
                 }
 
-                // Ongoing active call status channel with working Speaker, Mute, and End Call actions.
+                // If the base channel is explicitly blocked by the user, honor that restriction.
+                val effectiveChannelId = if (isBaseChannelBlockedByUser) {
+                    CHANNEL_INCOMING_CALL_ID
+                } else {
+                    activeIncomingChannelId
+                }
+
+                if (effectiveChannelId != CHANNEL_INCOMING_CALL_ID) {
+                    val existingCustomChannel = try {
+                        nm.getNotificationChannel(effectiveChannelId)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (existingCustomChannel == null) {
+                        val effectiveRingtoneUri = CallSettingsController.resolveEffectiveIncomingRingtoneUri(
+                            context = context,
+                            contactCustomRingtoneUri = contactCustomRingtoneUri,
+                            verifyLoadable = false
+                        )
+                        val vibrateOnRing = CallSettingsController.isVibrateOnRingEnabled(context)
+                        val customIncomingChannel = NotificationChannel(
+                            effectiveChannelId,
+                            "Incoming Calls",
+                            NotificationManager.IMPORTANCE_HIGH
+                        ).apply {
+                            description = "Displays incoming calls using your selected HET Dialer ringtone and vibration settings"
+                            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                            if (effectiveRingtoneUri != null && ringtoneAudioAttrs != null) {
+                                setSound(effectiveRingtoneUri, ringtoneAudioAttrs)
+                            }
+                            enableVibration(vibrateOnRing)
+                            vibrationPattern = if (vibrateOnRing) {
+                                CallSettingsController.INCOMING_RING_VIBRATION_PATTERN
+                            } else {
+                                null
+                            }
+                            setShowBadge(true)
+                        }
+                        nm.createNotificationChannel(customIncomingChannel)
+                    }
+                }
+
+                // Clean up obsolete preference-generated incoming channels that are no longer active
+                // (never deleting a channel explicitly blocked by the user).
+                try {
+                    nm.notificationChannels.orEmpty().forEach { ch ->
+                        if (ch.id.startsWith(CUSTOM_INCOMING_CHANNEL_PREFIX) &&
+                            ch.id != effectiveChannelId &&
+                            ch.importance != NotificationManager.IMPORTANCE_NONE
+                        ) {
+                            nm.deleteNotificationChannel(ch.id)
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+
+                // Ongoing active call status channel with IMPORTANCE_DEFAULT (silent) so Android keeps
+                // the CallStyle active-call status bar chip and shade controls visible without alerting.
                 val ongoingCallChannel = NotificationChannel(
                     CHANNEL_ONGOING_CALL_ID,
                     "Ongoing Calls",
-                    NotificationManager.IMPORTANCE_LOW
+                    NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
                     description = "Shows ongoing call status and call controls"
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
@@ -98,22 +188,54 @@ class ColorInCallService : InCallService() {
                     setShowBadge(false)
                 }
 
-                nm.createNotificationChannel(incomingCallChannel)
                 nm.createNotificationChannel(ongoingCallChannel)
+                try {
+                    nm.deleteNotificationChannel(LEGACY_CHANNEL_ONGOING_CALL_ID)
+                } catch (_: Throwable) {
+                }
+                return effectiveChannelId
+            }
+            return activeIncomingChannelId
+        }
+
+        /**
+         * Resolves the foreground service type mask for [ColorInCallService]:
+         * - API 24-29 (Android 7-10): returns `null` so the 2-argument `startForeground(id, notif)`
+         *   API is called directly (`FOREGROUND_SERVICE_TYPE_PHONE_CALL` did not exist before API 30).
+         * - API 30+ (Android 11+): returns `FOREGROUND_SERVICE_TYPE_PHONE_CALL`, combined with
+         *   `FOREGROUND_SERVICE_TYPE_MICROPHONE` when call recording is active with mic permission.
+         */
+        @VisibleForTesting
+        internal fun resolveForegroundServiceTypes(
+            sdkInt: Int = Build.VERSION.SDK_INT,
+            includeMicrophoneType: Boolean = false,
+            hasMicPermission: Boolean = false
+        ): Int? {
+            if (sdkInt < Build.VERSION_CODES.R) return null
+            return if (includeMicrophoneType && hasMicPermission) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
             }
         }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var stateCollectorJob: Job? = null
-    private var smartIslandTickerJob: Job? = null
     private var followUpLaunchJob: Job? = null
     private var hasInCallWindowBeenShownForCurrentCall = false
     private var isHandlingOnCallAdded = false
     private var isLaunchingInCallWindow = false
     private var isServiceInForeground = false
+    private var isMicrophoneForegroundTypeActive = false
+    @VisibleForTesting
+    internal var lastAppliedForegroundServiceTypes: Int? = null
     private var lastPostedNotificationSignature: String? = null
     private var lastAutoPresentedCallId: String? = null
+    private var incomingAlertCallId: String? = null
+    private var incomingAlertWhenMs: Long = 0L
+    private var hasSeenNotificationInActiveList = false
     private var smartIslandOverlayController: SmartIslandOverlayWindowController? = null
 
     private val audioDeviceCallback = object : AudioDeviceCallback() {
@@ -137,7 +259,6 @@ class ColorInCallService : InCallService() {
         } catch (_: Throwable) {
         }
         startObservingCallState()
-        startSmartIslandStateSyncLoop()
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -145,7 +266,6 @@ class ColorInCallService : InCallService() {
         CallStateManager.attachService(this)
         CallSmartIslandManager.refreshOverlayPermissionState(applicationContext)
         startObservingCallState()
-        startSmartIslandStateSyncLoop()
         return super.onBind(intent)
     }
 
@@ -163,7 +283,6 @@ class ColorInCallService : InCallService() {
 
     override fun onDestroy() {
         followUpLaunchJob?.cancel()
-        smartIslandTickerJob?.cancel()
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             am?.unregisterAudioDeviceCallback(audioDeviceCallback)
@@ -281,7 +400,7 @@ class ColorInCallService : InCallService() {
                 uiState = uiState,
                 isBannerDismissedBySwipe = CallStateManager.isBannerDismissedBySwipe.value,
                 isInCallWindowVisible = false,
-                isInitialAlert = true
+                isInitialAlert = false
             )
             launchInCallWindow(
                 compactIncomingOnly = false,
@@ -301,7 +420,7 @@ class ColorInCallService : InCallService() {
     private fun syncSmartIslandImmediate() {
         val callState = CallStateManager.activeCallUiState.value
         val recState = CallRecordingManager.sessionState.value
-        val aiState = AiCallAssistantManager.uiState.value
+        val aiState = AiAssistantUiState()
         val dismissed = CallStateManager.isBannerDismissedBySwipe.value
         val isInCallVisible = CallStateManager.isInCallActivityVisible.value
         val elapsedSec = computeElapsedCallSeconds(callState)
@@ -315,18 +434,30 @@ class ColorInCallService : InCallService() {
             isFullScreenCallUiVisible = isInCallVisible
         )
 
-        // Smart Island / Smart Notch is temporarily postponed per user request:
-        // keep the cross-app overlay detached so it never interferes with incoming or active call screens.
+        // Smart Island / Smart Notch is currently disabled:
+        // keep the cross-app overlay detached without running any periodic polling loop.
         smartIslandOverlayController?.syncOverlayVisibility(false)
     }
 
-    private fun startSmartIslandStateSyncLoop() {
-        if (smartIslandTickerJob?.isActive == true) return
-        smartIslandTickerJob = serviceScope.launch {
-            while (true) {
-                syncSmartIslandImmediate()
-                delay(500L)
-            }
+    private fun ensureCallNotificationStillPresentInShade() {
+        if (isHandlingOnCallAdded || !hasSeenNotificationInActiveList) return
+        val uiState = CallStateManager.activeCallUiState.value ?: return
+        if (uiState.state == Call.STATE_DISCONNECTED || uiState.state == Call.STATE_DISCONNECTING) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val stillPresent = try {
+            nm.activeNotifications.any { it.id == NOTIFICATION_ID }
+        } catch (_: Throwable) {
+            true
+        }
+        if (!stillPresent) {
+            updateCallNotification(
+                uiState = uiState,
+                isBannerDismissedBySwipe = true,
+                isInCallWindowVisible = CallStateManager.isInCallActivityVisible.value,
+                isInitialAlert = false,
+                forceRepost = true
+            )
         }
     }
 
@@ -369,9 +500,26 @@ class ColorInCallService : InCallService() {
                 uiState = currentCall,
                 isBannerDismissedBySwipe = true,
                 isInCallWindowVisible = false,
-                isInitialAlert = false
+                isInitialAlert = false,
+                forceRepost = true
             )
         }
+    }
+
+    /**
+     * Called when the system removes or swipes away the incoming-call notification while the call
+     * is still ringing. Restores the notification to the shade silently so Answer/Decline remain accessible.
+     */
+    fun onIncomingNotificationDismissedBySwipe() {
+        val currentCall = CallStateManager.activeCallUiState.value ?: return
+        if (!(currentCall.isRinging || currentCall.isWaitingCallRinging)) return
+        updateCallNotification(
+            uiState = currentCall,
+            isBannerDismissedBySwipe = true,
+            isInCallWindowVisible = CallStateManager.isInCallActivityVisible.value,
+            isInitialAlert = false,
+            forceRepost = true
+        )
     }
 
     /**
@@ -422,8 +570,9 @@ class ColorInCallService : InCallService() {
             combine(
                 CallStateManager.activeCallUiState,
                 CallStateManager.isBannerDismissedBySwipe,
-                CallStateManager.isInCallActivityVisible
-            ) { uiState, isDismissed, isVisible ->
+                CallStateManager.isInCallActivityVisible,
+                CallRecordingManager.sessionState
+            ) { uiState, isDismissed, isVisible, _ ->
                 Triple(uiState, isDismissed, isVisible)
             }.collectLatest { (uiState, isDismissed, isVisible) ->
                 syncSmartIslandImmediate()
@@ -480,10 +629,14 @@ class ColorInCallService : InCallService() {
 
     private fun buildInCallActivityIntent(
         compactIncomingOnly: Boolean,
-        initialIncomingMode: IncomingCallPresentationMode?
+        initialIncomingMode: IncomingCallPresentationMode?,
+        intentAction: String = InCallActivity.ACTION_OPEN_ACTIVE_CALL,
+        openedFromIncomingNotificationTap: Boolean = false
     ): Intent {
         val mode = initialIncomingMode ?: IncomingCallPresentationMode.FULL_SCREEN
         return Intent(this, InCallActivity::class.java).apply {
+            action = intentAction
+            putExtra(InCallActivity.EXTRA_USER_TAPPED_INCOMING_NOTIFICATION, openedFromIncomingNotificationTap)
             putExtra(InCallActivity.EXTRA_COMPACT_INCOMING_ONLY, compactIncomingOnly)
             putExtra(InCallActivity.EXTRA_FORCE_FULL_ACTIVE_UI, !compactIncomingOnly)
             putExtra(InCallActivity.EXTRA_INITIAL_INCOMING_MODE, mode.name)
@@ -560,253 +713,555 @@ class ColorInCallService : InCallService() {
         }
     }
 
-    private fun resolveCallerSingleLabel(uiState: ActiveCallUiState): String {
-        if (uiState.isWaitingCallRinging) {
-            val waitingSavedName = uiState.waitingCallerName?.trim().orEmpty()
-            if (waitingSavedName.isNotEmpty()) return waitingSavedName
-            val waitingNum = uiState.waitingCallNumber?.trim().orEmpty()
-            return waitingNum.ifEmpty { "Unknown" }
+    private data class IncomingCallerDisplayInfo(
+        val title: String,
+        val phoneNumber: String,
+        val subtitle: String,
+        val verificationText: String?
+    )
+
+    private fun isDeviceKeyguardLocked(): Boolean {
+        return try {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            km?.isKeyguardLocked == true
+        } catch (_: Throwable) {
+            false
         }
-        val savedName = uiState.displayName?.trim().orEmpty()
-        if (savedName.isNotEmpty()) {
-            return savedName
-        }
-        val number = uiState.number.trim()
-        return number.ifEmpty { "Unknown" }
     }
 
-    private fun updateCallNotification(
+    private fun resolveIncomingCallerDisplayInfo(
+        uiState: ActiveCallUiState,
+        isDeviceLocked: Boolean = false
+    ): IncomingCallerDisplayInfo {
+        val savedName: String?
+        val number: String
+        val location: String?
+        if (uiState.isWaitingCallRinging) {
+            savedName = uiState.waitingCallerName?.trim()?.takeIf { it.isNotEmpty() }
+            number = uiState.waitingCallNumber?.trim().orEmpty()
+            location = null
+        } else {
+            savedName = uiState.displayName?.trim()?.takeIf { it.isNotEmpty() }
+            number = uiState.number.trim()
+            // Avoid exposing optional extra location metadata unnecessarily on a locked screen.
+            location = if (isDeviceLocked) null else uiState.locationLabel?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        val title = savedName ?: number.ifEmpty { "Unknown" }
+        val subtitle = when {
+            savedName != null && number.isNotEmpty() && !isDeviceLocked -> "Incoming call • $number"
+            location != null -> "Incoming call • $location"
+            else -> "Incoming call"
+        }
+        val verificationText = when {
+            isDeviceLocked -> null
+            savedName != null && number.isNotEmpty() -> number
+            location != null -> location
+            else -> null
+        }
+        return IncomingCallerDisplayInfo(
+            title = title,
+            phoneNumber = number,
+            subtitle = subtitle,
+            verificationText = verificationText
+        )
+    }
+
+    private fun resolveCallerSingleLabel(uiState: ActiveCallUiState): String {
+        return resolveIncomingCallerDisplayInfo(uiState).title
+    }
+
+    @VisibleForTesting
+    internal fun buildCallNotification(
         uiState: ActiveCallUiState,
         isBannerDismissedBySwipe: Boolean,
         isInCallWindowVisible: Boolean,
         isInitialAlert: Boolean = false
+    ): Notification {
+        val isRingingOrWaiting = uiState.isRinging || uiState.isWaitingCallRinging
+        val isDeviceLocked = isDeviceKeyguardLocked()
+        val callerInfo = resolveIncomingCallerDisplayInfo(uiState, isDeviceLocked = isDeviceLocked)
+        val callerSingleTitle = callerInfo.title
+
+        if (isRingingOrWaiting) {
+            val alertKey = "${uiState.callId}|${uiState.isWaitingCallRinging}|${callerInfo.phoneNumber}"
+            if (incomingAlertCallId != alertKey || incomingAlertWhenMs <= 0L) {
+                incomingAlertCallId = alertKey
+                incomingAlertWhenMs = System.currentTimeMillis()
+            }
+        } else {
+            incomingAlertCallId = null
+            incomingAlertWhenMs = 0L
+        }
+
+        val answerIntent = Intent(this, CallActionReceiver::class.java).apply {
+            action = CallActionReceiver.ACTION_ANSWER_CALL
+        }
+        val answerPendingIntent = PendingIntent.getBroadcast(
+            this,
+            REQ_ANSWER_CALL,
+            answerIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val declineIntent = Intent(this, CallActionReceiver::class.java).apply {
+            action = CallActionReceiver.ACTION_DECLINE_CALL
+        }
+        val declinePendingIntent = PendingIntent.getBroadcast(
+            this,
+            REQ_DECLINE_CALL,
+            declineIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val restoreIncomingIntent = Intent(this, CallActionReceiver::class.java).apply {
+            action = CallActionReceiver.ACTION_RESTORE_INCOMING_NOTIFICATION
+        }
+        val restoreIncomingPendingIntent = PendingIntent.getBroadcast(
+            this,
+            REQ_RESTORE_INCOMING_NOTIFICATION,
+            restoreIncomingIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val fullScreenCallIntent = buildInCallActivityIntent(
+            compactIncomingOnly = false,
+            initialIncomingMode = IncomingCallPresentationMode.FULL_SCREEN,
+            intentAction = InCallActivity.ACTION_SYSTEM_FULL_SCREEN_ALERT,
+            openedFromIncomingNotificationTap = false
+        )
+        val openFullCallPendingIntent = PendingIntent.getActivity(
+            this,
+            REQ_OPEN_FULL_INCOMING,
+            fullScreenCallIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val incomingContentIntent = buildInCallActivityIntent(
+            compactIncomingOnly = false,
+            initialIncomingMode = IncomingCallPresentationMode.FULL_SCREEN,
+            intentAction = InCallActivity.ACTION_OPEN_INCOMING_FROM_NOTIFICATION,
+            openedFromIncomingNotificationTap = true
+        )
+        val openIncomingContentPendingIntent = PendingIntent.getActivity(
+            this,
+            REQ_OPEN_INCOMING_CONTENT,
+            incomingContentIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val activeCallContentIntent = buildInCallActivityIntent(
+            compactIncomingOnly = false,
+            initialIncomingMode = IncomingCallPresentationMode.FULL_SCREEN,
+            intentAction = InCallActivity.ACTION_OPEN_ACTIVE_CALL,
+            openedFromIncomingNotificationTap = false
+        )
+        val openActiveCallPendingIntent = PendingIntent.getActivity(
+            this,
+            REQ_OPEN_ACTIVE_CALL,
+            activeCallContentIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val personBuilder = Person.Builder()
+            .setName(callerSingleTitle)
+            .setImportant(true)
+        if (callerInfo.phoneNumber.isNotBlank()) {
+            personBuilder.setKey(callerInfo.phoneNumber)
+            personBuilder.setUri("tel:${Uri.encode(callerInfo.phoneNumber)}")
+        }
+        val callerPerson = personBuilder.build()
+
+        return if (isRingingOrWaiting) {
+            val activeIncomingChannelId = ensureNotificationChannels(
+                context = this,
+                contactCustomRingtoneUri = uiState.customRingtoneUri
+            )
+            val builder = NotificationCompat.Builder(this, activeIncomingChannelId)
+                .setSmallIcon(R.drawable.ic_call_answer_white)
+                .setContentTitle(callerSingleTitle)
+                .setContentText(callerInfo.subtitle)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(!isInitialAlert || isBannerDismissedBySwipe)
+                .setShowWhen(true)
+                .setWhen(incomingAlertWhenMs)
+                .setContentIntent(openIncomingContentPendingIntent)
+                .setDeleteIntent(restoreIncomingPendingIntent)
+                .addPerson(callerPerson)
+
+            // Pre-Oreo (API 24-25): apply configured ringtone and vibrate-on-ring directly
+            // on NotificationCompat.Builder while respecting DND and ringer mode restrictions.
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                val effectiveRingtone = CallSettingsController.resolveEffectiveIncomingRingtoneUri(
+                    context = this,
+                    contactCustomRingtoneUri = uiState.customRingtoneUri,
+                    verifyLoadable = false
+                )
+                if (effectiveRingtone != null &&
+                    CallSettingsController.isIncomingSoundAllowedBySystem(this, activeIncomingChannelId)
+                ) {
+                    builder.setSound(effectiveRingtone, AudioManager.STREAM_RING)
+                } else {
+                    builder.setSound(null)
+                }
+                if (CallSettingsController.isIncomingVibrationAllowed(this, activeIncomingChannelId)) {
+                    builder.setVibrate(CallSettingsController.INCOMING_RING_VIBRATION_PATTERN)
+                } else {
+                    builder.setVibrate(longArrayOf(0L))
+                }
+            }
+
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R) {
+                // Per Android CallStyle compatibility guidance, colorized + foreground service
+                // promotes incoming call notifications on API 24-30 to match API 31+ CallStyle rank.
+                builder.setColorized(true)
+                builder.setColor(0xFF0E223D.toInt())
+                // NotificationCompat.CallStyle overwrites contentText with generic "Incoming call" on API <= 30;
+                // setSubText keeps the phone number / verification label visible alongside caller name.
+                if (!callerInfo.verificationText.isNullOrBlank()) {
+                    builder.setSubText(callerInfo.verificationText)
+                }
+            }
+
+            if (isInitialAlert && !isBannerDismissedBySwipe) {
+                // Attach fullScreenIntent for genuine incoming calls on BOTH locked and unlocked
+                // screens whenever Android 14+ USE_FULL_SCREEN_INTENT permission is granted.
+                if (canUseFullScreenCallIntent()) {
+                    builder.setFullScreenIntent(openFullCallPendingIntent, true)
+                } else {
+                    Log.w(
+                        TAG,
+                        "Full-screen incoming-call intent unavailable (canUseFullScreenIntent=false); falling back to standard high-priority CallStyle notification."
+                    )
+                }
+            }
+
+            try {
+                val callStyle = NotificationCompat.CallStyle.forIncomingCall(
+                    callerPerson,
+                    declinePendingIntent,
+                    answerPendingIntent
+                )
+                if (!callerInfo.verificationText.isNullOrBlank()) {
+                    callStyle.setVerificationText(callerInfo.verificationText)
+                }
+                builder.setStyle(callStyle)
+            } catch (_: Throwable) {
+                builder.addAction(
+                    R.drawable.ic_call_end_white,
+                    "Decline",
+                    declinePendingIntent
+                )
+                builder.addAction(
+                    R.drawable.ic_call_answer_white,
+                    "Answer",
+                    answerPendingIntent
+                )
+            }
+
+            builder.build().apply {
+                flags = flags or Notification.FLAG_ONGOING_EVENT
+            }
+        } else {
+            val speakerIntent = Intent(this, CallActionReceiver::class.java).apply {
+                action = CallActionReceiver.ACTION_TOGGLE_SPEAKER_CALL
+            }
+            val speakerPendingIntent = PendingIntent.getBroadcast(
+                this,
+                REQ_TOGGLE_SPEAKER,
+                speakerIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val muteIntent = Intent(this, CallActionReceiver::class.java).apply {
+                action = CallActionReceiver.ACTION_TOGGLE_MUTE_CALL
+            }
+            val mutePendingIntent = PendingIntent.getBroadcast(
+                this,
+                REQ_TOGGLE_MUTE,
+                muteIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val statusLabel = when {
+                uiState.isRecordingActive -> "Recording active • Tap for Call Screen"
+                uiState.state == Call.STATE_HOLDING -> "Call on hold"
+                uiState.state == Call.STATE_DIALING || uiState.state == Call.STATE_CONNECTING -> "Calling..."
+                else -> "Ongoing call"
+            }
+
+            val builder = NotificationCompat.Builder(this, CHANNEL_ONGOING_CALL_ID)
+                .setSmallIcon(R.drawable.ic_call_answer_white)
+                .setContentTitle(callerSingleTitle)
+                .setContentText(statusLabel)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(false)
+                .setContentIntent(openActiveCallPendingIntent)
+                .addPerson(callerPerson)
+
+            if (uiState.state == Call.STATE_ACTIVE && uiState.connectTimeMillis > 0L) {
+                builder.setUsesChronometer(true)
+                builder.setShowWhen(true)
+                builder.setWhen(uiState.connectTimeMillis)
+            }
+
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R) {
+                builder.setColorized(true)
+                builder.setColor(0xFF0E223D.toInt())
+                if (!callerInfo.verificationText.isNullOrBlank()) {
+                    builder.setSubText(callerInfo.verificationText)
+                }
+            }
+
+            try {
+                val ongoingStyle = NotificationCompat.CallStyle.forOngoingCall(
+                    callerPerson,
+                    declinePendingIntent
+                )
+                if (!callerInfo.verificationText.isNullOrBlank()) {
+                    ongoingStyle.setVerificationText(callerInfo.verificationText)
+                }
+                builder.setStyle(ongoingStyle)
+            } catch (_: Throwable) {
+                builder.addAction(R.drawable.ic_call_end_white, "End Call", declinePendingIntent)
+            }
+
+            builder.addAction(
+                R.drawable.ic_call_answer_white,
+                if (uiState.isSpeakerOn) "Speaker: ON" else "Speaker",
+                speakerPendingIntent
+            )
+            builder.addAction(
+                R.drawable.ic_call_answer_white,
+                if (uiState.isMuted) "Unmute" else "Mute",
+                mutePendingIntent
+            )
+
+            builder.build().apply {
+                flags = flags or Notification.FLAG_ONGOING_EVENT
+            }
+        }
+    }
+
+    @VisibleForTesting
+    internal fun canUseFullScreenCallIntent(): Boolean {
+        return IncomingCallPermissionHelper.canUseFullScreenIntent(this)
+    }
+
+    @VisibleForTesting
+    internal fun evaluateIncomingCallPermissions(): IncomingCallPermissionStatus {
+        return IncomingCallPermissionHelper.evaluate(this)
+    }
+
+    @VisibleForTesting
+    internal fun updateCallNotification(
+        uiState: ActiveCallUiState,
+        isBannerDismissedBySwipe: Boolean,
+        isInCallWindowVisible: Boolean,
+        isInitialAlert: Boolean = false,
+        forceRepost: Boolean = false
     ) {
         try {
-            ensureNotificationChannels(this)
+            val activeChannelId = ensureNotificationChannels(this, uiState.customRingtoneUri)
+            val permissionStatus = evaluateIncomingCallPermissions()
+            if (!permissionStatus.canPostIncomingCallNotifications) {
+                Log.w(
+                    TAG,
+                    "Incoming-call notifications are disabled or POST_NOTIFICATIONS is denied; reliable notification presentation cannot be guaranteed."
+                )
+            }
 
             val isRingingOrWaiting = uiState.isRinging || uiState.isWaitingCallRinging
-            val callerSingleTitle = resolveCallerSingleLabel(uiState)
+            val callerInfo = resolveIncomingCallerDisplayInfo(
+                uiState = uiState,
+                isDeviceLocked = isDeviceKeyguardLocked()
+            )
             val signature = buildString {
                 append(uiState.callId)
                 append('|').append(uiState.state)
                 append('|').append(isRingingOrWaiting)
-                append('|').append(callerSingleTitle)
-                append('|').append(uiState.number)
+                append('|').append(callerInfo.title)
+                append('|').append(callerInfo.phoneNumber)
                 append('|').append(uiState.locationLabel.orEmpty())
+                append('|').append(uiState.customRingtoneUri.orEmpty())
+                append('|').append(activeChannelId)
                 append('|').append(uiState.isSpeakerOn)
                 append('|').append(uiState.isBluetoothOn)
                 append('|').append(uiState.activeAudioEndpoint.id)
                 append('|').append(uiState.isMuted)
                 append('|').append(uiState.isRecordingActive)
                 append('|').append(isInCallWindowVisible)
+                append('|').append(isBannerDismissedBySwipe)
+                append('|').append(permissionStatus.canUseFullScreenIntent)
+                append('|').append(permissionStatus.canPostIncomingCallNotifications)
             }
 
-            if (!isInitialAlert && isServiceInForeground && signature == lastPostedNotificationSignature) {
+            if (!forceRepost && !isInitialAlert && isServiceInForeground && signature == lastPostedNotificationSignature) {
                 return
             }
             lastPostedNotificationSignature = signature
 
-            val answerIntent = Intent(this, CallActionReceiver::class.java).apply {
-                action = CallActionReceiver.ACTION_ANSWER_CALL
-            }
-            val answerPendingIntent = PendingIntent.getBroadcast(
-                this,
-                REQ_ANSWER_CALL,
-                answerIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val notification = buildCallNotification(
+                uiState = uiState,
+                isBannerDismissedBySwipe = isBannerDismissedBySwipe,
+                isInCallWindowVisible = isInCallWindowVisible,
+                isInitialAlert = isInitialAlert
             )
-
-            val declineIntent = Intent(this, CallActionReceiver::class.java).apply {
-                action = CallActionReceiver.ACTION_DECLINE_CALL
-            }
-            val declinePendingIntent = PendingIntent.getBroadcast(
-                this,
-                REQ_DECLINE_CALL,
-                declineIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            promoteForegroundOrNotify(
+                notification = notification,
+                forceNotify = forceRepost,
+                includeMicrophoneType = uiState.isRecordingActive,
+                canPostNotifications = permissionStatus.canPostIncomingCallNotifications
             )
-
-            val fullScreenCallIntent = buildInCallActivityIntent(
-                compactIncomingOnly = false,
-                initialIncomingMode = IncomingCallPresentationMode.FULL_SCREEN
-            )
-            val openFullCallPendingIntent = PendingIntent.getActivity(
-                this,
-                REQ_OPEN_FULL_INCOMING,
-                fullScreenCallIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-
-            val callerPerson = Person.Builder()
-                .setName(callerSingleTitle)
-                .setImportant(true)
-                .build()
-
-            val notification = if (isRingingOrWaiting) {
-                // CRITICAL: Always use CHANNEL_INCOMING_CALL_ID (IMPORTANCE_HIGH, PRIORITY_MAX)
-                // and NEVER call setSilent(true) while an incoming call is ringing!
-                // This ensures:
-                // 1) Android SystemUI permits fullScreenIntent to open InCallActivity immediately.
-                // 2) If full-screen presentation is restricted by the OS, a visible incoming-call
-                //    notification with working Answer and Decline buttons is ALWAYS shown.
-                val secondaryInfo = if (!uiState.displayName.isNullOrBlank() && uiState.number.isNotBlank()) {
-                    "Incoming call • ${uiState.number}"
-                } else if (!uiState.locationLabel.isNullOrBlank()) {
-                    "Incoming call • ${uiState.locationLabel}"
-                } else {
-                    "Incoming call"
-                }
-
-                val builder = NotificationCompat.Builder(this, CHANNEL_INCOMING_CALL_ID)
-                    .setSmallIcon(R.drawable.ic_call_answer_white)
-                    .setContentTitle(callerSingleTitle)
-                    .setContentText(secondaryInfo)
-                    .setPriority(NotificationCompat.PRIORITY_MAX)
-                    .setCategory(NotificationCompat.CATEGORY_CALL)
-                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                    .setOngoing(true)
-                    .setAutoCancel(false)
-                    .setOnlyAlertOnce(!isInitialAlert)
-
-                try {
-                    builder.setStyle(
-                        NotificationCompat.CallStyle.forIncomingCall(
-                            callerPerson,
-                            declinePendingIntent,
-                            answerPendingIntent
-                        )
-                    )
-                } catch (_: Throwable) {
-                    builder.addAction(
-                        R.drawable.ic_call_end_white,
-                        "Decline",
-                        declinePendingIntent
-                    )
-                    builder.addAction(
-                        R.drawable.ic_call_answer_white,
-                        "Answer",
-                        answerPendingIntent
-                    )
-                }
-
-                builder.build()
-            } else {
-                val speakerIntent = Intent(this, CallActionReceiver::class.java).apply {
-                    action = CallActionReceiver.ACTION_TOGGLE_SPEAKER_CALL
-                }
-                val speakerPendingIntent = PendingIntent.getBroadcast(
-                    this,
-                    REQ_TOGGLE_SPEAKER,
-                    speakerIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-
-                val muteIntent = Intent(this, CallActionReceiver::class.java).apply {
-                    action = CallActionReceiver.ACTION_TOGGLE_MUTE_CALL
-                }
-                val mutePendingIntent = PendingIntent.getBroadcast(
-                    this,
-                    REQ_TOGGLE_MUTE,
-                    muteIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-
-                val statusLabel = when {
-                    uiState.isRecordingActive -> "Recording active • Tap for Call Screen"
-                    uiState.state == Call.STATE_HOLDING -> "Call on hold"
-                    uiState.state == Call.STATE_DIALING || uiState.state == Call.STATE_CONNECTING -> "Calling..."
-                    else -> "Ongoing call"
-                }
-
-                val useHighPriorityLaunch = isInitialAlert &&
-                    !isInCallWindowVisible &&
-                    !CallStateManager.hasUserMinimizedCurrentCall.value
-
-                val channelToUse = if (useHighPriorityLaunch) {
-                    CHANNEL_INCOMING_CALL_ID
-                } else {
-                    CHANNEL_ONGOING_CALL_ID
-                }
-
-                val builder = NotificationCompat.Builder(this, channelToUse)
-                    .setSmallIcon(R.drawable.ic_call_answer_white)
-                    .setContentTitle(callerSingleTitle)
-                    .setContentText(statusLabel)
-                    .setPriority(
-                        if (useHighPriorityLaunch) {
-                            NotificationCompat.PRIORITY_MAX
-                        } else {
-                            NotificationCompat.PRIORITY_DEFAULT
-                        }
-                    )
-                    .setCategory(NotificationCompat.CATEGORY_CALL)
-                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                    .setOngoing(true)
-                    .setOnlyAlertOnce(!isInitialAlert)
-                    .setAutoCancel(false)
-                    .setContentIntent(openFullCallPendingIntent)
-
-                try {
-                    builder.setStyle(
-                        NotificationCompat.CallStyle.forOngoingCall(
-                            callerPerson,
-                            declinePendingIntent
-                        )
-                    )
-                } catch (_: Throwable) {
-                    builder.addAction(R.drawable.ic_call_end_white, "End Call", declinePendingIntent)
-                }
-
-                builder.addAction(
-                    R.drawable.ic_call_answer_white,
-                    if (uiState.isSpeakerOn) "Speaker: ON" else "Speaker",
-                    speakerPendingIntent
-                )
-                builder.addAction(
-                    R.drawable.ic_call_answer_white,
-                    if (uiState.isMuted) "Unmute" else "Mute",
-                    mutePendingIntent
-                )
-
-                if (useHighPriorityLaunch) {
-                    builder.setFullScreenIntent(openFullCallPendingIntent, true)
-                }
-
-                builder.build()
-            }
-
-            promoteForegroundOrNotify(notification)
         } catch (_: Exception) {
         }
     }
 
-    private fun promoteForegroundOrNotify(notification: Notification) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        var promoted = false
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-            isServiceInForeground = true
-            promoted = true
-        } catch (_: Exception) {
+    /**
+     * Synchronously promotes [ColorInCallService] to `phoneCall|microphone` foreground service types
+     * BEFORE starting call audio capture, and downgrades back to `phoneCall` when recording stops.
+     * Returns true when the requested foreground service state is satisfied.
+     */
+    fun ensureMicrophoneForegroundForRecording(enable: Boolean): Boolean {
+        val permissionStatus = evaluateIncomingCallPermissions()
+        val hasMicPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (enable && !hasMicPermission) {
+            return false
         }
-        if (!promoted) {
+
+        val currentUi = CallStateManager.activeCallUiState.value
+        val notification = if (currentUi != null) {
+            buildCallNotification(
+                uiState = currentUi.copy(isRecordingActive = enable),
+                isBannerDismissedBySwipe = CallStateManager.isBannerDismissedBySwipe.value,
+                isInCallWindowVisible = CallStateManager.isInCallActivityVisible.value,
+                isInitialAlert = false
+            )
+        } else {
+            ensureNotificationChannels(this)
+            NotificationCompat.Builder(this, CHANNEL_ONGOING_CALL_ID)
+                .setSmallIcon(R.drawable.ic_call_answer_white)
+                .setContentTitle(if (enable) "Call recording active" else "Ongoing call")
+                .setContentText(
+                    if (enable) "HET Dialer is recording call audio" else "Return to active call"
+                )
+                .setOngoing(true)
+                .setSilent(true)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .build()
+        }
+
+        promoteForegroundOrNotify(
+            notification = notification,
+            forceNotify = false,
+            includeMicrophoneType = enable,
+            canPostNotifications = permissionStatus.canPostIncomingCallNotifications
+        )
+
+        return if (enable) {
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R || isMicrophoneForegroundTypeActive
+        } else {
+            !isMicrophoneForegroundTypeActive
+        }
+    }
+
+    private fun promoteForegroundOrNotify(
+        notification: Notification,
+        forceNotify: Boolean = false,
+        includeMicrophoneType: Boolean = false,
+        canPostNotifications: Boolean = true
+    ) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        var postedViaForeground = false
+        val hasMicPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val fgsTypes = resolveForegroundServiceTypes(
+            sdkInt = Build.VERSION.SDK_INT,
+            includeMicrophoneType = includeMicrophoneType,
+            hasMicPermission = hasMicPermission
+        )
+        val wantsMicForegroundType = fgsTypes != null &&
+            (fgsTypes and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) != 0
+
+        val needsForegroundUpdate = !isServiceInForeground ||
+            (wantsMicForegroundType != isMicrophoneForegroundTypeActive)
+
+        if (needsForegroundUpdate) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && fgsTypes != null) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        fgsTypes
+                    )
+                    lastAppliedForegroundServiceTypes = fgsTypes
+                } else {
+                    // Android 7-10 (API 24-29): FOREGROUND_SERVICE_TYPE_PHONE_CALL does not exist before API 30.
+                    startForeground(NOTIFICATION_ID, notification)
+                    lastAppliedForegroundServiceTypes = null
+                }
+                isServiceInForeground = true
+                isMicrophoneForegroundTypeActive = wantsMicForegroundType
+                postedViaForeground = true
+            } catch (_: Exception) {
+                // On Android 11+ (API 30+), if starting with MICROPHONE type is blocked by OS background
+                // FGS restrictions, fall back cleanly to PHONE_CALL type without relying on exceptions for API < 30.
+                if (wantsMicForegroundType && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                        )
+                        isServiceInForeground = true
+                        isMicrophoneForegroundTypeActive = false
+                        lastAppliedForegroundServiceTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                        postedViaForeground = true
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        if ((!postedViaForeground || forceNotify) && canPostNotifications) {
             try {
                 nm?.notify(NOTIFICATION_ID, notification)
+            } catch (_: SecurityException) {
+                Log.w(TAG, "SecurityException posting call notification; POST_NOTIFICATIONS denied.")
             } catch (_: Exception) {
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && nm != null && canPostNotifications) {
+            try {
+                if (nm.activeNotifications.any { it.id == NOTIFICATION_ID }) {
+                    hasSeenNotificationInActiveList = true
+                }
+            } catch (_: Throwable) {
             }
         }
     }
 
     private fun stopForegroundAndCancelNotification() {
         isServiceInForeground = false
+        isMicrophoneForegroundTypeActive = false
+        lastAppliedForegroundServiceTypes = null
+        hasSeenNotificationInActiveList = false
+        incomingAlertCallId = null
+        incomingAlertWhenMs = 0L
         lastPostedNotificationSignature = null
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)

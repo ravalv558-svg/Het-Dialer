@@ -71,7 +71,10 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneInTalk
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SwapCalls
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.MicOff
@@ -131,19 +134,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.CallScreenWallpaperManager
 import com.example.data.PersonalizationManager
 import com.example.model.ActiveCallUiState
+import com.example.model.AnimationMotionStyle
 import com.example.model.CallAudioEndpointItem
 import com.example.model.CallAudioEndpointType
 import com.example.model.IncomingCallLayoutStyle
 import com.example.model.OngoingButtonVisualStyle
 import com.example.telecom.AiAssistantStatus
-import com.example.telecom.AiCallAssistantManager
 import com.example.telecom.CallRecordingManager
+import com.example.telecom.CallSettingsController
 import com.example.telecom.CallStateManager
-import com.example.ui.components.AiCallAssistantConfirmationDialog
+import com.example.telecom.WhatsAppIntegrationHelper
+import com.example.ui.components.CallRecordingIndicatorToggle
 import com.example.ui.components.ContactCircleAvatar
-import com.example.ui.components.LiveAiCallAssistantPanel
 import com.example.ui.components.PremiumCallAvatarWithWaves
 import com.example.ui.components.TenDotKeypadIcon
 import com.example.ui.components.UpwardTripleChevrons
@@ -1088,27 +1093,122 @@ private fun IncomingCallSwipeUpOrTapControl(
  *   plus the centered translucent `"SMS reply"` pill button.
  */
 @Composable
+private fun IncomingCallEdgeLightingOverlay(
+    colorLabel: String,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val (primaryColor, secondaryColor) = remember(colorLabel) {
+        CallSettingsController.resolveEdgeLightingColors(colorLabel)
+    }
+    val pulseAlpha: Float = if (reducedMotion) {
+        0.78f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "incoming_edge_lighting_pulse")
+        val animated by infinite.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1250, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "edge_lighting_alpha"
+        )
+        animated
+    }
+
+    Canvas(modifier = modifier) {
+        val outerStrokePx = 12.dp.toPx()
+        val innerStrokePx = 4.dp.toPx()
+        val cornerPx = 30.dp.toPx()
+        val glowBrush = Brush.sweepGradient(
+            colors = listOf(
+                primaryColor.copy(alpha = pulseAlpha),
+                secondaryColor.copy(alpha = (pulseAlpha * 0.9f).coerceAtMost(1f)),
+                primaryColor.copy(alpha = (pulseAlpha * 0.6f).coerceAtMost(1f)),
+                secondaryColor.copy(alpha = pulseAlpha),
+                primaryColor.copy(alpha = pulseAlpha)
+            )
+        )
+        drawRoundRect(
+            brush = glowBrush,
+            topLeft = Offset(outerStrokePx / 2f, outerStrokePx / 2f),
+            size = Size(
+                width = (size.width - outerStrokePx).coerceAtLeast(0f),
+                height = (size.height - outerStrokePx).coerceAtLeast(0f)
+            ),
+            cornerRadius = CornerRadius(cornerPx, cornerPx),
+            style = Stroke(width = outerStrokePx),
+            alpha = 0.42f
+        )
+        drawRoundRect(
+            brush = glowBrush,
+            topLeft = Offset(innerStrokePx / 2f, innerStrokePx / 2f),
+            size = Size(
+                width = (size.width - innerStrokePx).coerceAtLeast(0f),
+                height = (size.height - innerStrokePx).coerceAtLeast(0f)
+            ),
+            cornerRadius = CornerRadius(cornerPx, cornerPx),
+            style = Stroke(width = innerStrokePx),
+            alpha = 0.92f
+        )
+    }
+}
+
+@Composable
 fun FullScreenIncomingCallContent(
     callState: ActiveCallUiState,
     onAnswer: () -> Unit,
     onDecline: () -> Unit,
     onOpenSmsSheet: () -> Unit,
     @Suppress("UNUSED_PARAMETER") onCollapseToBanner: () -> Unit,
+    isDeviceLocked: Boolean = false,
+    edgeLightingEnabledOverride: Boolean? = null,
+    edgeLightingColorLabelOverride: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val view = LocalView.current
     val personalization = LocalPersonalizationConfig.current
     val incomingPrefs = personalization.incomingCall
+    val reducedMotion = personalization.animations.style == AnimationMotionStyle.REDUCED_MINIMAL
+
+    val initialBehavior = remember { CallSettingsController.getCachedBehaviorSettings() }
+    var loadedEdgeLightingEnabled by remember { mutableStateOf(initialBehavior.edgeLightingEnabled) }
+    var loadedEdgeLightingColorLabel by remember { mutableStateOf(initialBehavior.edgeLightingColorLabel) }
+    LaunchedEffect(context, edgeLightingEnabledOverride, edgeLightingColorLabelOverride) {
+        if (edgeLightingEnabledOverride == null || edgeLightingColorLabelOverride == null) {
+            val snapshot = CallSettingsController.loadBehaviorSettingsAsync(context)
+            loadedEdgeLightingEnabled = snapshot.edgeLightingEnabled
+            loadedEdgeLightingColorLabel = snapshot.edgeLightingColorLabel
+        }
+    }
+    val edgeLightingEnabled = edgeLightingEnabledOverride ?: loadedEdgeLightingEnabled
+    val edgeLightingColorLabel = edgeLightingColorLabelOverride ?: loadedEdgeLightingColorLabel
 
     val primaryHeading = resolveCompactIncomingCallerTitle(callState)
     val hasSavedName = !callState.displayName?.trim().isNullOrEmpty()
-    val phoneSubtitle = if (hasSavedName) callState.number.trim() else ""
-    val locationDisplay = callState.locationLabel?.trim()?.takeIf { it.isNotEmpty() } ?: "India"
+    // Avoid exposing secondary private details (duplicate number / location) on a locked screen
+    val phoneSubtitle = if (hasSavedName && !isDeviceLocked) callState.number.trim() else ""
+    val locationDisplay = if (isDeviceLocked) {
+        ""
+    } else {
+        callState.locationLabel?.trim()?.takeIf { it.isNotEmpty() } ?: "India"
+    }
 
     ColorOsPurpleBlackCallBackground(
         modifier = modifier
             .testTag("incoming_fullscreen_container")
     ) {
+        if (edgeLightingEnabled && CallSettingsController.isInAppEdgeLightingSupported()) {
+            IncomingCallEdgeLightingOverlay(
+                colorLabel = edgeLightingColorLabel,
+                reducedMotion = reducedMotion,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("incoming_call_edge_lighting_overlay")
+            )
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1149,13 +1249,35 @@ fun FullScreenIncomingCallContent(
                             Box(modifier = Modifier.size(0.dp).testTag("incoming_caller_number"))
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = locationDisplay,
-                            color = Color(0xFFD0C9DF),
-                            fontSize = 15.sp,
-                            modifier = Modifier.testTag("incoming_caller_location")
-                        )
+                        if (locationDisplay.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = locationDisplay,
+                                color = Color(0xFFD0C9DF),
+                                fontSize = 15.sp,
+                                modifier = Modifier.testTag("incoming_caller_location")
+                            )
+                        }
+
+                        val incomingSimLabel = callState.simLabel?.takeIf { it.isNotBlank() }
+                        if (incomingSimLabel != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Surface(
+                                color = Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("incoming_call_sim_badge")
+                            ) {
+                                Text(
+                                    text = incomingSimLabel,
+                                    color = ColorOsWhite,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(20.dp))
 
@@ -1284,7 +1406,7 @@ fun FullScreenIncomingCallContent(
                     )
                 }
 
-                if (incomingPrefs.showSmsReplyPill) {
+                if (incomingPrefs.showSmsReplyPill && !isDeviceLocked) {
                     Spacer(modifier = Modifier.height(22.dp))
 
                     Surface(
@@ -1336,7 +1458,10 @@ fun IncomingCallScreen(
     initialMode: IncomingCallPresentationMode = IncomingCallPresentationMode.COMPACT_BANNER,
     externalMode: IncomingCallPresentationMode? = null,
     onModeChanged: ((IncomingCallPresentationMode) -> Unit)? = null,
-    onDismissBannerKeepRinging: (() -> Unit)? = null
+    onDismissBannerKeepRinging: (() -> Unit)? = null,
+    isDeviceLocked: Boolean = false,
+    edgeLightingEnabledOverride: Boolean? = null,
+    edgeLightingColorLabelOverride: String? = null
 ) {
     var internalMode by remember(initialMode) { mutableStateOf(initialMode) }
     val currentMode = externalMode ?: internalMode
@@ -1381,6 +1506,9 @@ fun IncomingCallScreen(
                     onCollapseToBanner = {
                         // Do not collapse or dismiss the full-screen incoming call UI while ringing.
                     },
+                    isDeviceLocked = isDeviceLocked,
+                    edgeLightingEnabledOverride = edgeLightingEnabledOverride,
+                    edgeLightingColorLabelOverride = edgeLightingColorLabelOverride,
                     modifier = modifier
                 )
             }
@@ -1579,6 +1707,7 @@ fun ActiveCallScreen(
     onToggleHold: () -> Unit,
     onAddCall: () -> Unit,
     onRequestVideo: () -> Unit,
+    onOpenWhatsAppChat: ((String) -> Unit)? = null,
     onRecordClick: () -> Unit,
     onAiAssistantClick: (() -> Unit)? = null,
     onPlayDtmf: (Char) -> Unit,
@@ -1591,38 +1720,44 @@ fun ActiveCallScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val view = LocalView.current
+    val coroutineScope = rememberCoroutineScope()
 
-    val aiUiState by AiCallAssistantManager.uiState.collectAsState()
     val recordingState by CallRecordingManager.sessionState.collectAsState()
+    val selectedOngoingThemeId by CallScreenWallpaperManager.selectedOngoingThemeId.collectAsState()
 
     LaunchedEffect(Unit) {
-        CallRecordingManager.initialize(context)
+        CallRecordingManager.initializeAsync(context)
+        CallScreenWallpaperManager.ensureInitializedAsync(context)
+        PersonalizationManager.ensureInitializedAsync(context)
     }
 
     var showKeypad by remember { mutableStateOf(false) }
     var dtmfDigits by remember { mutableStateOf("") }
     var showMoreControlsSheet by remember { mutableStateOf(false) }
+    var showCallThemeSheet by remember { mutableStateOf(false) }
+    var pendingOngoingCountryCodeMsg by remember { mutableStateOf<String?>(null) }
+    var ongoingCountryCodeInput by remember { mutableStateOf("") }
+    var ongoingCountryCodeError by remember { mutableStateOf<String?>(null) }
+    var localStatusMessage by remember { mutableStateOf<String?>(null) }
     var showRecordingsVaultSheet by remember { mutableStateOf(false) }
-    var showAiAssistantConfirmDialog by remember { mutableStateOf(false) }
     var showRecordConsentDialog by remember { mutableStateOf(false) }
-    var pendingAiInstruction by remember {
-        mutableStateOf(AiCallAssistantManager.loadSavedInstruction(context))
-    }
     var showNotesDialog by remember { mutableStateOf(false) }
     var noteDraft by remember(initialNote) { mutableStateOf(initialNote) }
+
+    LaunchedEffect(localStatusMessage) {
+        if (localStatusMessage != null) {
+            delay(4000L)
+            localStatusMessage = null
+        }
+    }
 
     // True only when the call has actually connected (ACTIVE or HOLDING)
     val isCallConnected = callState.state == Call.STATE_ACTIVE || callState.state == Call.STATE_HOLDING
 
-    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            AiCallAssistantManager.startSession(context, pendingAiInstruction)
-        } else {
-            CallStateManager.showStatusMessage(
-                "AI Call Assistant માટે માઇક્રોફોન (RECORD_AUDIO) પરવાનગી જરૂરી છે."
-            )
+    LaunchedEffect(recordingState.lastErrorOrRestrictionMessage) {
+        val recErr = recordingState.lastErrorOrRestrictionMessage
+        if (!recErr.isNullOrBlank()) {
+            localStatusMessage = recErr
         }
     }
 
@@ -1639,9 +1774,47 @@ fun ActiveCallScreen(
                 isCallActiveOverride = isCallConnected
             )
         } else {
-            CallStateManager.showStatusMessage(
-                "Microphone permission (RECORD_AUDIO) is required for call recording."
-            )
+            val msg = "Microphone permission (RECORD_AUDIO) is required for call recording."
+            localStatusMessage = msg
+            CallStateManager.showStatusMessage(msg)
+        }
+    }
+
+    val triggerRecordingToggle: () -> Unit = {
+        if (recordingState.isRecordingActive || recordingState.isAnnouncingConsent || callState.isRecordingActive) {
+            CallRecordingManager.stopRecording()
+            onRecordClick()
+        } else if (!isCallConnected) {
+            val msg = "Call recording becomes available once the call connects."
+            localStatusMessage = msg
+            CallStateManager.showStatusMessage(msg)
+        } else if (callState.isOnHold) {
+            val msg = "Resume the call to start recording."
+            localStatusMessage = msg
+            CallStateManager.showStatusMessage(msg)
+        } else if (!recordingState.isFeatureEnabled) {
+            val msg = "Call recording is turned OFF. Enable it in Settings → Call recording."
+            localStatusMessage = msg
+            CallStateManager.showStatusMessage(msg)
+            onRecordClick()
+        } else {
+            // Always require explicit user confirmation via consent dialog before starting capture
+            showRecordConsentDialog = true
+            onRecordClick()
+        }
+    }
+
+    // When an automatic recording rule matches a connected call, show the transparent consent dialog
+    // rather than silently starting capture in the background.
+    LaunchedEffect(recordingState.pendingConsentPromptCallId, callState.callId, isCallConnected, callState.isOnHold) {
+        if (isCallConnected &&
+            !callState.isOnHold &&
+            !recordingState.isRecordingActive &&
+            !recordingState.isAnnouncingConsent &&
+            recordingState.pendingConsentPromptCallId != null &&
+            recordingState.pendingConsentPromptCallId == callState.callId
+        ) {
+            showRecordConsentDialog = true
         }
     }
 
@@ -1650,12 +1823,10 @@ fun ActiveCallScreen(
         if (!isCallConnected) {
             showKeypad = false
             showMoreControlsSheet = false
+            showCallThemeSheet = false
+            pendingOngoingCountryCodeMsg = null
             showRecordingsVaultSheet = false
-            showAiAssistantConfirmDialog = false
             showRecordConsentDialog = false
-            if (aiUiState.isActiveSession) {
-                AiCallAssistantManager.stopSession()
-            }
             if (recordingState.isRecordingActive || recordingState.isAnnouncingConsent) {
                 CallRecordingManager.stopRecording(reason = "Call disconnected — recording stopped.")
             }
@@ -1802,6 +1973,26 @@ fun ActiveCallScreen(
                                     fontWeight = FontWeight.Normal
                                 )
                             }
+
+                            val activeSimLabel = callState.simLabel?.takeIf { it.isNotBlank() }
+                            if (activeSimLabel != null) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("active_call_sim_badge")
+                                ) {
+                                    Text(
+                                        text = activeSimLabel,
+                                        color = ColorOsWhite,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.width(16.dp))
@@ -1943,7 +2134,9 @@ fun ActiveCallScreen(
                     Surface(
                         color = Color.White.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.clickable { onSwapCalls() }
+                        modifier = Modifier
+                            .testTag("call_btn_swap")
+                            .clickable { onSwapCalls() }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1965,8 +2158,10 @@ fun ActiveCallScreen(
                     }
                 }
 
+                val effectiveStatusMessage = callState.statusMessage?.takeIf { it.isNotBlank() }
+                    ?: localStatusMessage
                 AnimatedVisibility(
-                    visible = !callState.statusMessage.isNullOrBlank(),
+                    visible = !effectiveStatusMessage.isNullOrBlank(),
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -1976,14 +2171,31 @@ fun ActiveCallScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color.Black.copy(alpha = 0.46f))
                             .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .testTag("active_call_status_message")
                     ) {
                         Text(
-                            text = callState.statusMessage.orEmpty(),
+                            text = effectiveStatusMessage.orEmpty(),
                             color = ColorOsWhite,
                             fontSize = 13.sp
                         )
                     }
                 }
+
+                // Call Recording Indicator Toggle — visually reflects live recording session status
+                // and lets the user start or stop call recording directly from the InCallService UI
+                CallRecordingIndicatorToggle(
+                    isCallConnected = isCallConnected,
+                    isOnHold = callState.isOnHold,
+                    isFeatureEnabled = recordingState.isFeatureEnabled,
+                    isRecordingActive = isCallConnected &&
+                        (callState.isRecordingActive || recordingState.isRecordingActive),
+                    isAnnouncingConsent = isCallConnected && recordingState.isAnnouncingConsent,
+                    elapsedSeconds = recordingState.elapsedSeconds,
+                    peakAmplitude = recordingState.peakAmplitude,
+                    autoRecordEnabled = recordingState.autoRecordEnabled,
+                    onToggleRecording = triggerRecordingToggle,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
 
                 // Live Call Recording Indicator Banner (with Stop & Internal Vault controls)
                 LiveCallRecordingBanner(
@@ -1994,47 +2206,8 @@ fun ActiveCallScreen(
                     onOpenRecordingsVault = {
                         showRecordingsVaultSheet = true
                     },
-                    modifier = Modifier.padding(top = 12.dp)
+                    modifier = Modifier.padding(top = 10.dp)
                 )
-
-                // Live Gujarati AI Call Assistant Panel when active during connected call
-                AnimatedVisibility(
-                    visible = aiUiState.isActiveSession && isCallConnected,
-                    enter = fadeIn() + slideInVertically(),
-                    exit = fadeOut() + slideOutVertically()
-                ) {
-                    LiveAiCallAssistantPanel(
-                        aiState = aiUiState,
-                        onPauseOrResume = {
-                            if (aiUiState.status == AiAssistantStatus.PAUSED) {
-                                AiCallAssistantManager.resumeSession()
-                            } else {
-                                AiCallAssistantManager.pauseSession()
-                            }
-                        },
-                        onRetryMic = {
-                            AiCallAssistantManager.retryListening()
-                        },
-                        onStopAi = {
-                            AiCallAssistantManager.stopSession(
-                                reasonNote = "AI કૉલ આસિસ્ટન્ટ બંધ કરવામાં આવ્યું."
-                            )
-                        },
-                        onSimulateCallerSpeech = { callerSpeech ->
-                            AiCallAssistantManager.handleRecognizedCallerSpeech(callerSpeech)
-                        },
-                        onSaveTranscriptToNotes = { transcript ->
-                            val combined = if (noteDraft.isBlank()) {
-                                transcript
-                            } else {
-                                "$noteDraft\n\n$transcript"
-                            }
-                            noteDraft = combined
-                            onSaveNote(combined)
-                        },
-                        modifier = Modifier.padding(top = 14.dp)
-                    )
-                }
             }
 
             // Central Area: Live Incoming Voice Waveform (Blue-to-Cyan rounded vertical bars)
@@ -2044,7 +2217,7 @@ fun ActiveCallScreen(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
-                if (!showKeypad && !aiUiState.isActiveSession) {
+                if (!showKeypad) {
                     com.example.telecom.LiveIncomingVoiceWaveformSection(
                         callState = callState
                     )
@@ -2069,7 +2242,31 @@ fun ActiveCallScreen(
                     )
                     Spacer(modifier = Modifier.height(22.dp))
                 } else {
-                    // Row 1: 4 Translucent Circular Glass Buttons — Mute, Record, AI Call Assistant, More
+                    // Unsupported Hold Explanation Notice when connected call cannot be held
+                    if (isCallConnected && !callState.canHold && !callState.isOnHold) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.42f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .padding(bottom = 12.dp)
+                                .border(
+                                    width = 0.8.dp,
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .testTag("call_hold_unsupported_notice")
+                        ) {
+                            Text(
+                                text = "Hold unavailable — not supported by this device, carrier, or connection",
+                                color = Color(0xFFDCD6EA),
+                                fontSize = 11.5.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    // Row 1: 4 Translucent Circular Glass Buttons — Mute, Record, Hold/Resume, More
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Top
@@ -2116,38 +2313,7 @@ fun ActiveCallScreen(
                                 onClick = {
                                     view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (recordingState.isRecordingActive || recordingState.isAnnouncingConsent) {
-                                        CallRecordingManager.stopRecording()
-                                        onRecordClick()
-                                    } else if (!recordingState.isFeatureEnabled) {
-                                        CallStateManager.showStatusMessage(
-                                            "Call recording is turned OFF. Enable it in Settings → Call recording."
-                                        )
-                                        onRecordClick()
-                                    } else if (recordingState.silentInstantStartEnabled) {
-                                        val hasRecordPerm = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.RECORD_AUDIO
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (hasRecordPerm) {
-                                            CallRecordingManager.startRecordingWithConsent(
-                                                context = context,
-                                                callId = callState.callId,
-                                                phoneNumber = callState.number,
-                                                displayName = callState.displayName,
-                                                isIncoming = callState.isIncoming,
-                                                isCallActiveOverride = isCallConnected
-                                            )
-                                        } else {
-                                            callRecordingMicPermissionLauncher.launch(
-                                                Manifest.permission.RECORD_AUDIO
-                                            )
-                                        }
-                                        onRecordClick()
-                                    } else {
-                                        showRecordConsentDialog = true
-                                        onRecordClick()
-                                    }
+                                    triggerRecordingToggle()
                                 },
                                 testTag = "call_btn_record"
                             ) { tint, activeProgress, pulsePhase ->
@@ -2159,37 +2325,43 @@ fun ActiveCallScreen(
                             }
                         }
 
-                        // Col 3: AI Call Assistant (Live Gujarati AI Assistant; enabled only after call is connected)
-                        val isAiActiveOnCall = aiUiState.isActiveSession && isCallConnected
+                        // Col 3: Hold / Resume (Synchronized strictly with Telecom Call state & capability)
+                        val isHoldButtonEnabled = isCallConnected && (callState.canHold || callState.isOnHold)
+                        val holdButtonLabel = if (callState.isOnHold) "Resume" else "Hold"
                         Box(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (isCallConnected && !isHoldButtonEnabled) {
+                                        Modifier.clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            CallStateManager.showStatusMessage(
+                                                "Call hold is not supported by this device, carrier, or connection."
+                                            )
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
                             contentAlignment = Alignment.TopCenter
                         ) {
                             ColorOsGlassControlCircle(
-                                label = "AI Call\nAssistant",
-                                isActive = isAiActiveOnCall,
-                                isEnabled = isCallConnected,
-                                hasIridescentRim = isCallConnected,
-                                buttonType = ActiveCallButtonType.AI_ASSISTANT,
-                                aiStatus = aiUiState.status,
+                                label = holdButtonLabel,
+                                isActive = callState.isOnHold && isCallConnected,
+                                isEnabled = isHoldButtonEnabled,
+                                buttonType = ActiveCallButtonType.HOLD,
                                 onClick = {
                                     view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (onAiAssistantClick != null) {
-                                        onAiAssistantClick()
-                                    } else if (aiUiState.isActiveSession) {
-                                        AiCallAssistantManager.stopSession(
-                                            reasonNote = "AI કૉલ આસિસ્ટન્ટ બંધ કરવામાં આવ્યું."
-                                        )
-                                    } else {
-                                        pendingAiInstruction =
-                                            AiCallAssistantManager.loadSavedInstruction(context)
-                                        showAiAssistantConfirmDialog = true
-                                    }
+                                    onToggleHold()
                                 },
-                                testTag = "call_btn_ai_assistant"
+                                testTag = "call_btn_hold"
                             ) { tint, activeProgress, pulsePhase ->
-                                AnimatedAiCallAssistantStarIcon(
+                                AnimatedHoldResumeIcon(
+                                    isOnHold = callState.isOnHold,
+                                    isEnabled = isHoldButtonEnabled,
                                     tint = tint,
                                     activeProgress = activeProgress,
                                     pulsePhase = pulsePhase
@@ -2268,6 +2440,7 @@ fun ActiveCallScreen(
                         contentAlignment = Alignment.TopCenter
                     ) {
                         ColorOsRedEndCallPillButton(
+                            callId = callState.callId,
                             onClick = {
                                 view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2307,16 +2480,21 @@ fun ActiveCallScreen(
         }
     }
 
-    // "More" Translucent Glass Controls Sheet (preserves Hold, Add Call, Bluetooth, Video, Notes)
+    // "More" Translucent Glass Controls Sheet (preserves existing controls + adds Call Theme)
     if (showMoreControlsSheet && isCallConnected) {
+        val isHoldSupportedInMore = callState.canHold || callState.isOnHold
         ModalBottomSheet(
             onDismissRequest = { showMoreControlsSheet = false },
+            sheetState = androidx.compose.material3.rememberModalBottomSheetState(
+                skipPartiallyExpanded = true
+            ),
             containerColor = Color(0xFF1D1533).copy(alpha = 0.97f)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -2324,7 +2502,7 @@ fun ActiveCallScreen(
                     color = ColorOsWhite,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(bottom = 20.dp)
+                    modifier = Modifier.padding(bottom = 16.dp)
                 )
 
                 Row(
@@ -2334,12 +2512,12 @@ fun ActiveCallScreen(
                     ColorOsGlassControlCircle(
                         label = if (callState.isOnHold) "Resume" else "Hold",
                         isActive = callState.isOnHold,
-                        isEnabled = true,
+                        isEnabled = isHoldSupportedInMore,
                         onClick = {
                             showMoreControlsSheet = false
                             onToggleHold()
                         },
-                        testTag = "call_btn_hold"
+                        testTag = "more_sheet_btn_hold"
                     ) { tint, _, _ ->
                         HoldPauseCircleIcon(tint = tint)
                     }
@@ -2406,7 +2584,26 @@ fun ActiveCallScreen(
                         isEnabled = true,
                         onClick = {
                             showMoreControlsSheet = false
-                            onRequestVideo()
+                            if (onOpenWhatsAppChat != null) {
+                                onOpenWhatsAppChat(callState.number)
+                            } else {
+                                val result = WhatsAppIntegrationHelper.openWhatsAppChat(
+                                    context = context,
+                                    rawNumber = callState.number,
+                                    forVideoCall = true,
+                                    countryMetadata = WhatsAppIntegrationHelper.CountryMetadata(
+                                        locationLabel = callState.locationLabel
+                                    )
+                                )
+                                val msg = with(WhatsAppIntegrationHelper) { result.userMessage() }
+                                localStatusMessage = msg
+                                CallStateManager.showStatusMessage(msg)
+                                if (result is WhatsAppIntegrationHelper.LaunchResult.MissingCountryCode) {
+                                    ongoingCountryCodeInput = ""
+                                    ongoingCountryCodeError = null
+                                    pendingOngoingCountryCodeMsg = msg
+                                }
+                            }
                         },
                         testTag = "call_btn_video"
                     ) { tint, _, _ ->
@@ -2449,7 +2646,198 @@ fun ActiveCallScreen(
                     }
                 }
 
+                Spacer(modifier = Modifier.height(20.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    ColorOsGlassControlCircle(
+                        label = "Call Theme",
+                        isActive = selectedOngoingThemeId != CallScreenWallpaperManager.DEFAULT_ONGOING_THEME_ID,
+                        isEnabled = true,
+                        onClick = {
+                            showMoreControlsSheet = false
+                            showCallThemeSheet = true
+                        },
+                        testTag = "call_btn_call_theme"
+                    ) { tint, _, _ ->
+                        Icon(
+                            imageVector = Icons.Filled.Palette,
+                            contentDescription = "Call Theme",
+                            tint = tint,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+
+    // Ongoing Call Theme Switcher Bottom Sheet (opened via More -> Call Theme)
+    if (showCallThemeSheet && isCallConnected) {
+        CallThemeSwitcherSheet(
+            callerHeading = primaryHeading,
+            activeThemeId = selectedOngoingThemeId,
+            onApplyTheme = { chosenPreset ->
+                showCallThemeSheet = false
+                coroutineScope.launch {
+                    CallScreenWallpaperManager.applyOngoingCallThemeAsync(context, chosenPreset)
+                    CallStateManager.showStatusMessage("Call Theme applied: ${chosenPreset.title}")
+                }
+            },
+            onDismiss = { showCallThemeSheet = false }
+        )
+    }
+
+    // Shown ONLY when active caller's country code is missing or ambiguous; never modifies saved contacts
+    pendingOngoingCountryCodeMsg?.let { reasonMsg ->
+        if (isCallConnected) {
+            androidx.activity.compose.BackHandler { pendingOngoingCountryCodeMsg = null }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.60f))
+                    .clickable(onClick = { pendingOngoingCountryCodeMsg = null })
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = Color(0xFF1F1736),
+                    shape = RoundedCornerShape(24.dp),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(min = 280.dp, max = 520.dp)
+                        .clickable(enabled = false, onClick = {})
+                        .testTag("ongoing_whatsapp_country_code_dialog")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 22.dp, vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Enter Country Code",
+                            color = ColorOsWhite,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = reasonMsg,
+                            color = Color(0xFFD5CFE2),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                        Text(
+                            text = "Caller: ${callState.number}",
+                            color = Color(0xFFB7AEC9),
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "Country code (e.g. +91, +1)",
+                            color = Color(0xFFD0CADC),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Surface(
+                            color = Color(0xFF161124),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = 1.dp,
+                                    color = if (ongoingCountryCodeError != null) Color(0xFFFF8A80) else Color(0xFF473A6B),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (ongoingCountryCodeInput.isEmpty()) {
+                                    Text(
+                                        text = "+91",
+                                        color = Color(0xFFB7AEC9).copy(alpha = 0.65f),
+                                        fontSize = 14.sp
+                                    )
+                                }
+                                androidx.compose.foundation.text.BasicTextField(
+                                    value = ongoingCountryCodeInput,
+                                    onValueChange = {
+                                        ongoingCountryCodeInput = it
+                                        ongoingCountryCodeError = null
+                                    },
+                                    singleLine = true,
+                                    textStyle = androidx.compose.ui.text.TextStyle(
+                                        color = ColorOsWhite,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    cursorBrush = androidx.compose.ui.graphics.SolidColor(ColorOsWhite),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("ongoing_whatsapp_country_code_input")
+                                )
+                            }
+                        }
+                        ongoingCountryCodeError?.let { err ->
+                            Text(
+                                text = err,
+                                color = Color(0xFFFF8A80),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = { pendingOngoingCountryCodeMsg = null },
+                                modifier = Modifier.testTag("ongoing_whatsapp_country_code_cancel")
+                            ) {
+                                Text("Cancel", color = Color(0xFFD0CADC))
+                            }
+                            TextButton(
+                                onClick = {
+                                    val result = WhatsAppIntegrationHelper.openWhatsAppChat(
+                                        context = context,
+                                        rawNumber = callState.number,
+                                        forVideoCall = true,
+                                        countryMetadata = WhatsAppIntegrationHelper.CountryMetadata(
+                                            locationLabel = callState.locationLabel
+                                        ),
+                                        userProvidedCountryCode = ongoingCountryCodeInput
+                                    )
+                                    when (result) {
+                                        is WhatsAppIntegrationHelper.LaunchResult.InvalidNumber -> {
+                                            ongoingCountryCodeError = result.message
+                                        }
+                                        is WhatsAppIntegrationHelper.LaunchResult.MissingCountryCode -> {
+                                            ongoingCountryCodeError = result.message
+                                        }
+                                        else -> {
+                                            pendingOngoingCountryCodeMsg = null
+                                            val msg = with(WhatsAppIntegrationHelper) { result.userMessage() }
+                                            localStatusMessage = msg
+                                            CallStateManager.showStatusMessage(msg)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("ongoing_whatsapp_country_code_confirm")
+                            ) {
+                                Text("Open WhatsApp", color = Color(0xFF25D366), fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -2466,10 +2854,9 @@ fun ActiveCallScreen(
             InCallLocalRecordingsVaultContent(
                 recordingState = recordingState,
                 onToggleAnnounceConsent = { enabled ->
-                    CallRecordingManager.setAnnounceConsentEnabled(context, enabled)
-                },
-                onToggleSilentInstantStart = { enabled ->
-                    CallRecordingManager.setSilentInstantStartEnabled(context, enabled)
+                    coroutineScope.launch {
+                        CallRecordingManager.setAnnounceConsentEnabledAsync(context, enabled)
+                    }
                 },
                 onTogglePlayRecording = { recording ->
                     CallRecordingManager.togglePlayback(recording)
@@ -2477,36 +2864,22 @@ fun ActiveCallScreen(
                 onStopPlayback = {
                     CallRecordingManager.stopPlayback()
                 },
+                onRenameRecording = { recording, newTitle ->
+                    coroutineScope.launch {
+                        CallRecordingManager.renameRecordingAsync(context, recording.id, newTitle)
+                    }
+                },
                 onShareRecording = { recording ->
                     CallRecordingManager.shareRecording(context, recording)
                 },
                 onDeleteRecording = { recording ->
-                    CallRecordingManager.deleteRecording(context, recording.id)
+                    coroutineScope.launch {
+                        CallRecordingManager.deleteRecordingAsync(context, recording.id)
+                    }
                 },
                 onClose = { showRecordingsVaultSheet = false }
             )
         }
-    }
-
-    // AI Call Assistant — Confirmation & Gujarati Instructions Dialog
-    if (showAiAssistantConfirmDialog && isCallConnected) {
-        AiCallAssistantConfirmationDialog(
-            initialInstruction = pendingAiInstruction,
-            onConfirmActivate = { chosenInstruction ->
-                pendingAiInstruction = chosenInstruction
-                showAiAssistantConfirmDialog = false
-                val hasRecordPermission = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                if (hasRecordPermission) {
-                    AiCallAssistantManager.startSession(context, chosenInstruction)
-                } else {
-                    recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-            },
-            onDismiss = { showAiAssistantConfirmDialog = false }
-        )
     }
 
     // Call Recording — Participant Notification & Consent Confirmation Dialog
@@ -2523,6 +2896,7 @@ fun ActiveCallScreen(
             hasCapturePrivilege = hasCapturePrivilege,
             onConfirmStartRecording = {
                 showRecordConsentDialog = false
+                CallRecordingManager.dismissPendingConsentPrompt(callState.callId)
                 val hasRecordPerm = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.RECORD_AUDIO
@@ -2540,7 +2914,10 @@ fun ActiveCallScreen(
                     callRecordingMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
             },
-            onDismiss = { showRecordConsentDialog = false }
+            onDismiss = {
+                showRecordConsentDialog = false
+                CallRecordingManager.dismissPendingConsentPrompt(callState.callId)
+            }
         )
     }
 
@@ -2592,6 +2969,7 @@ fun ActiveCallScreen(
 enum class ActiveCallButtonType {
     MUTE,
     RECORD,
+    HOLD,
     AI_ASSISTANT,
     MORE,
     SPEAKER,
@@ -2707,6 +3085,23 @@ fun resolveActiveCallButtonVisualSpec(
                 "ON: Pink/red neon ring, animated recording dot and top radial waveform pulses"
             } else {
                 "OFF: Original neutral dark purple-glass appearance with 5-bar waveform icon (Reference Image 1)"
+            }
+        )
+
+        ActiveCallButtonType.HOLD -> ActiveCallButtonVisualSpec(
+            buttonType = buttonType,
+            isOn = effectiveOn,
+            isEnabled = isEnabled,
+            hasPersistentNeonGlow = effectiveOn,
+            hasContinuousAnimation = effectiveOn && !isReducedMotion,
+            primaryNeonHex = if (effectiveOn) 0xFFFFC107L else 0xFF675A89L,
+            secondaryNeonHex = if (effectiveOn) 0xFFFF8F00L else 0xFF463B64L,
+            accentNeonHex = if (effectiveOn) 0xFFFFE082L else 0xFFFFFFFFL,
+            animationSpeedMultiplier = if (effectiveOn && !isReducedMotion) 1.0f else 0f,
+            effectStyleSummary = if (effectiveOn) {
+                "ON: Warm amber glowing ring indicating active call hold state"
+            } else {
+                "OFF: Original neutral dark purple-glass appearance"
             }
         )
 
@@ -2969,6 +3364,7 @@ private fun ColorOsGlassControlCircle(
         val orbitDurationMs = (2600f / (aiSpeed * animPrefs.speedMultiplier)).roundToInt().coerceIn(900, 5200)
         val pulseDurationMs = when (buttonType) {
             ActiveCallButtonType.RECORD -> (950f / animPrefs.speedMultiplier).roundToInt().coerceIn(500, 1800)
+            ActiveCallButtonType.HOLD -> (1250f / animPrefs.speedMultiplier).roundToInt().coerceIn(650, 2200)
             ActiveCallButtonType.SPEAKER -> (1250f / animPrefs.speedMultiplier).roundToInt().coerceIn(650, 2200)
             ActiveCallButtonType.AI_ASSISTANT -> (1100f / (aiSpeed * animPrefs.speedMultiplier)).roundToInt().coerceIn(550, 2200)
             ActiveCallButtonType.MUTE -> (1350f / animPrefs.speedMultiplier).roundToInt().coerceIn(700, 2400)
@@ -3048,6 +3444,11 @@ private fun ColorOsGlassControlCircle(
             Color(0xFF541635).copy(alpha = 0.86f),
             Color(0xFF3A0F24).copy(alpha = 0.90f)
         )
+        ActiveCallButtonType.HOLD -> listOf(
+            Color(0xFF8C5B14).copy(alpha = 0.88f),
+            Color(0xFF613D0B).copy(alpha = 0.86f),
+            Color(0xFF422907).copy(alpha = 0.90f)
+        )
         ActiveCallButtonType.AI_ASSISTANT -> listOf(
             Color(0xFF1A5E7A).copy(alpha = 0.88f),
             Color(0xFF233E73).copy(alpha = 0.86f),
@@ -3114,6 +3515,15 @@ private fun ColorOsGlassControlCircle(
                         Color(0xFFFFB2DD).copy(alpha = 0.45f + 0.55f * activeProgress),
                         Color(0xFFFF1744).copy(alpha = 0.50f + 0.50f * activeProgress),
                         Color(0xFFFF80AB).copy(alpha = 0.45f + 0.55f * activeProgress)
+                    )
+                )
+                ActiveCallButtonType.HOLD -> Brush.sweepGradient(
+                    colors = listOf(
+                        Color(0xFFFFE082).copy(alpha = 0.48f + 0.52f * activeProgress),
+                        Color(0xFFFFB300).copy(alpha = 0.52f + 0.48f * activeProgress),
+                        Color(0xFFFFECB3).copy(alpha = 0.48f + 0.52f * activeProgress),
+                        Color(0xFFFF8F00).copy(alpha = 0.52f + 0.48f * activeProgress),
+                        Color(0xFFFFE082).copy(alpha = 0.48f + 0.52f * activeProgress)
                     )
                 )
                 ActiveCallButtonType.AI_ASSISTANT -> Brush.sweepGradient(
@@ -3276,6 +3686,7 @@ private fun ColorOsGlassControlCircle(
                         val innerGlowColor = when (buttonType) {
                             ActiveCallButtonType.MUTE -> Color(0xFFFF5252)
                             ActiveCallButtonType.RECORD -> Color(0xFFFF4081)
+                            ActiveCallButtonType.HOLD -> Color(0xFFFFC107)
                             ActiveCallButtonType.AI_ASSISTANT -> Color(0xFF00E5FF)
                             ActiveCallButtonType.MORE -> Color(0xFFB388FF)
                             ActiveCallButtonType.SPEAKER -> Color(0xFF00B4FF)
@@ -3447,6 +3858,48 @@ private fun ActiveButtonOuterNeonEffectCanvas(
                         topLeft = topLeft,
                         size = arcSize,
                         style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+            }
+
+            ActiveCallButtonType.HOLD -> {
+                // Warm amber halo & calm rhythmic pause ripple arcs when call is on hold
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFFFC107).copy(alpha = (0.44f + 0.16f * pulsePhase) * activeProgress),
+                            Color(0xFFFF8F00).copy(alpha = (0.18f + 0.08f * pulsePhase) * activeProgress),
+                            Color.Transparent
+                        ),
+                        center = Offset(cx, cy),
+                        radius = baseR * (1.36f + 0.08f * pulsePhase)
+                    ),
+                    radius = baseR * (1.36f + 0.08f * pulsePhase),
+                    center = Offset(cx, cy)
+                )
+                for (ringIdx in 0..1) {
+                    val rippleProgress = ((pulsePhase + ringIdx * 0.5f) % 1f)
+                    val arcR = baseR * (1.06f + rippleProgress * 0.24f)
+                    val arcAlpha = (1f - rippleProgress) * 0.52f * activeProgress
+                    val topLeft = Offset(cx - arcR, cy - arcR)
+                    val arcSize = Size(arcR * 2f, arcR * 2f)
+                    drawArc(
+                        color = Color(0xFFFFD54F).copy(alpha = arcAlpha),
+                        startAngle = 140f,
+                        sweepAngle = 80f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = Color(0xFFFFD54F).copy(alpha = arcAlpha),
+                        startAngle = -40f,
+                        sweepAngle = 80f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
                     )
                 }
             }
@@ -3694,6 +4147,7 @@ private val EndCallButtonCompressEasing = CubicBezierEasing(0.3f, 0.0f, 0.25f, 1
 private fun ColorOsRedEndCallPillButton(
     onClick: () -> Unit,
     testTag: String,
+    callId: String = "",
     modifier: Modifier = Modifier
 ) {
     val isReducedMotion = rememberIsReducedMotionEnabled()
@@ -3701,7 +4155,19 @@ private fun ColorOsRedEndCallPillButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressAnim = remember { Animatable(0f) }
-    var hasTriggeredEndCall by remember { mutableStateOf(false) }
+    var hasTriggeredEndCall by remember(callId) { mutableStateOf(false) }
+
+    LaunchedEffect(callId) {
+        pressAnim.snapTo(0f)
+    }
+
+    // Safety unlock if the same call fails to disconnect so the user is never stuck unable to retry
+    LaunchedEffect(callId, hasTriggeredEndCall) {
+        if (hasTriggeredEndCall) {
+            delay(1500L)
+            hasTriggeredEndCall = false
+        }
+    }
 
     // Keep as State<Float> and read .value ONLY inside hardware-accelerated graphicsLayer blocks
     // so animation frames never trigger Composition, Subcomposition, Layout, or Draw invalidations.
@@ -3725,26 +4191,24 @@ private fun ColorOsRedEndCallPillButton(
             ) {
                 if (hasTriggeredEndCall) return@clickable
                 hasTriggeredEndCall = true
-                if (isReducedMotion) {
-                    onClick()
-                } else {
+                // Dispatch hangup immediately (0ms delay) while running tactile press animation asynchronously
+                onClick()
+                if (!isReducedMotion) {
                     coroutineScope.launch {
-                        // Press-down phase (~180ms) + smooth release phase (~170ms) = 350ms total (within 300–400ms)
                         pressAnim.animateTo(
                             targetValue = 1f,
                             animationSpec = tween(
-                                durationMillis = 180,
+                                durationMillis = 120,
                                 easing = EndCallPressDownEasing
                             )
                         )
                         pressAnim.animateTo(
                             targetValue = 0f,
                             animationSpec = tween(
-                                durationMillis = 170,
+                                durationMillis = 120,
                                 easing = FastOutSlowInEasing
                             )
                         )
-                        onClick()
                     }
                 }
             }
@@ -4011,68 +4475,6 @@ private fun AnimatedRecordButtonIcon(
 }
 
 /**
- * 6-point interlaced geometric star / pinwheel icon for "AI Call Assistant":
- * - OFF: Exact crisp white star from Reference Image 1.
- * - ON: Gently breathing cyan-white luminous star matching Reference Image 2.
- */
-@Composable
-private fun AnimatedAiCallAssistantStarIcon(
-    tint: Color,
-    activeProgress: Float,
-    pulsePhase: Float
-) {
-    Canvas(modifier = Modifier.size(30.dp)) {
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        val scale = 1f + 0.06f * pulsePhase * activeProgress
-        val outerR = size.minDimension * 0.44f * scale
-        val innerR = size.minDimension * 0.20f * scale
-        val strokeW = 2.2.dp.toPx()
-
-        if (activeProgress > 0.01f) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF84FFFF).copy(alpha = (0.35f + 0.15f * pulsePhase) * activeProgress),
-                        Color.Transparent
-                    ),
-                    center = Offset(cx, cy),
-                    radius = outerR * 1.25f
-                ),
-                radius = outerR * 1.25f,
-                center = Offset(cx, cy)
-            )
-        }
-
-        val starColor = if (activeProgress > 0.01f) {
-            androidx.compose.ui.graphics.lerp(tint, Color(0xFFE0FFFF), activeProgress * 0.6f)
-        } else {
-            tint
-        }
-
-        for (i in 0 until 6) {
-            rotate(degrees = i * 60f, pivot = Offset(cx, cy)) {
-                val path = Path().apply {
-                    moveTo(cx, cy - innerR)
-                    lineTo(cx + innerR * 0.55f, cy - outerR * 0.85f)
-                    lineTo(cx + innerR * 0.95f, cy - innerR * 0.35f)
-                    close()
-                }
-                drawPath(
-                    path = path,
-                    color = starColor,
-                    style = Stroke(
-                        width = strokeW,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
-                )
-            }
-        }
-    }
-}
-
-/**
  * Vertical 3-dots icon for the "More" button:
  * - OFF: Static 3 vertical dots matching Reference Image 1.
  * - ON: Sequential wave animation across the 3 dots matching Reference Image 2.
@@ -4247,6 +4649,37 @@ private fun InCallDtmfPad(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AnimatedHoldResumeIcon(
+    isOnHold: Boolean,
+    isEnabled: Boolean,
+    tint: Color,
+    activeProgress: Float,
+    pulsePhase: Float
+) {
+    val iconScale = 1f + (0.06f * pulsePhase * activeProgress)
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .graphicsLayer {
+                scaleX = iconScale
+                scaleY = iconScale
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isOnHold) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+            contentDescription = when {
+                !isEnabled -> "Hold unavailable"
+                isOnHold -> "Resume"
+                else -> "Hold"
+            },
+            tint = tint,
+            modifier = Modifier.size(if (isOnHold) 32.dp else 28.dp)
+        )
     }
 }
 

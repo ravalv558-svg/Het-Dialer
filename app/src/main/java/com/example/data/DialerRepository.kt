@@ -26,9 +26,15 @@ import com.example.model.ContactGroupItem
 import com.example.model.ContactItem
 import com.example.model.DeletedContactEntry
 import com.example.model.DuplicateContactGroup
+import com.example.model.OutgoingSimPreference
+import com.example.model.OutgoingSimPreferenceMode
 import com.example.model.PhoneNumberEntry
 import com.example.model.RingtoneOption
 import com.example.model.SimAccountInfo
+import com.example.model.SpeedDialEntry
+import com.example.telecom.BlockedNumberMatcher
+import com.example.telecom.DualSimManager
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -41,8 +47,12 @@ import java.util.UUID
 
 class DialerRepository(private val context: Context) {
 
-    private val contentResolver = context.contentResolver
-    private val prefs = context.getSharedPreferences("color_dialer_prefs", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val contentResolver = appContext.contentResolver
+    private val prefs by lazy {
+        appContext.getSharedPreferences("color_dialer_prefs", Context.MODE_PRIVATE)
+    }
+    private val speedDialLock = Any()
 
     fun hasPermission(permission: String): Boolean {
         return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -64,36 +74,21 @@ class DialerRepository(private val context: Context) {
     }
 
     /**
-     * Loads SIM 1 only as required by the ColorOS 17 specification ("SIM 1 only. Do not display SIM 2 selection.").
+     * Loads all active, call-capable SIM / phone accounts using supported Android Telecom & Subscription APIs.
      */
     suspend fun loadSimAccounts(): List<SimAccountInfo> = withContext(Dispatchers.IO) {
-        val result = mutableListOf<SimAccountInfo>()
-        if (!hasPermission(Manifest.permission.READ_PHONE_STATE)) {
-            return@withContext result
-        }
-        try {
-            val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-                ?: return@withContext result
-            val firstHandle = telecomManager.callCapablePhoneAccounts.firstOrNull()
-            if (firstHandle != null) {
-                val account = telecomManager.getPhoneAccount(firstHandle)
-                val label = account?.label?.toString()?.takeIf { it.isNotBlank() } ?: "SIM 1"
-                val shortDesc = account?.shortDescription?.toString()?.takeIf { it.isNotBlank() } ?: label
-                val isHd = (account?.capabilities ?: 0) and PhoneAccount.CAPABILITY_SIM_SUBSCRIPTION != 0
-                result.add(
-                    SimAccountInfo(
-                        handle = firstHandle,
-                        label = label,
-                        slotIndex = 1,
-                        carrierName = shortDesc,
-                        isHdCapable = isHd
-                    )
-                )
-            }
-        } catch (_: SecurityException) {
-        } catch (_: Exception) {
-        }
-        result
+        DualSimManager.loadActiveSimAccounts(context)
+    }
+
+    fun getOutgoingSimPreference(): OutgoingSimPreference {
+        return DualSimManager.getOutgoingSimPreference(context)
+    }
+
+    fun saveOutgoingSimPreference(
+        mode: OutgoingSimPreferenceMode,
+        targetSim: SimAccountInfo? = null
+    ): OutgoingSimPreference {
+        return DualSimManager.saveOutgoingSimPreference(context, mode, targetSim)
     }
 
     suspend fun loadGroups(): List<ContactGroupItem> = withContext(Dispatchers.IO) {
@@ -117,12 +112,30 @@ class DialerRepository(private val context: Context) {
 
     suspend fun loadCallLogs(
         contactsByPhoneKey: Map<String, ContactItem> = emptyMap(),
-        blockedPhoneKeys: Set<String> = emptySet()
+        blockedPhoneKeys: Set<String> = emptySet(),
+        activeSimAccounts: List<SimAccountInfo> = emptyList(),
+        blockedNumbers: List<BlockedNumberEntry> = emptyList()
     ): List<CallLogItem> = withContext(Dispatchers.IO) {
         if (!hasPermission(Manifest.permission.READ_CALL_LOG)) return@withContext emptyList()
         val list = mutableListOf<CallLogItem>()
         val hiddenIds = getHiddenCallLogIds()
         val clearedBeforeTimestamp = prefs.getLong("call_logs_cleared_timestamp", 0L)
+        val canCheckSystemBlocked = try {
+            BlockedNumberContract.canCurrentUserBlockNumbers(context)
+        } catch (_: Throwable) {
+            false
+        }
+        val systemBlockedCheck: ((String) -> Boolean)? = if (canCheckSystemBlocked) {
+            { candidate ->
+                try {
+                    BlockedNumberContract.isBlocked(context, candidate)
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        } else {
+            null
+        }
 
         val projection = arrayOf(
             CallLog.Calls._ID,
@@ -134,7 +147,9 @@ class DialerRepository(private val context: Context) {
             CallLog.Calls.TYPE,
             CallLog.Calls.FEATURES,
             CallLog.Calls.GEOCODED_LOCATION,
-            CallLog.Calls.PHONE_ACCOUNT_ID
+            CallLog.Calls.PHONE_ACCOUNT_ID,
+            CallLog.Calls.PHONE_ACCOUNT_COMPONENT_NAME,
+            CallLog.Calls.NUMBER_PRESENTATION
         )
 
         try {
@@ -155,6 +170,8 @@ class DialerRepository(private val context: Context) {
                 val featuresIdx = cursor.getColumnIndex(CallLog.Calls.FEATURES)
                 val locationIdx = cursor.getColumnIndex(CallLog.Calls.GEOCODED_LOCATION)
                 val accountIdx = cursor.getColumnIndex(CallLog.Calls.PHONE_ACCOUNT_ID)
+                val accountCompIdx = cursor.getColumnIndex(CallLog.Calls.PHONE_ACCOUNT_COMPONENT_NAME)
+                val presentationIdx = cursor.getColumnIndex(CallLog.Calls.NUMBER_PRESENTATION)
 
                 var count = 0
                 while (cursor.moveToNext() && count < 400) {
@@ -171,8 +188,18 @@ class DialerRepository(private val context: Context) {
                     val features = if (featuresIdx >= 0) cursor.getInt(featuresIdx) else 0
                     val geocoded = if (locationIdx >= 0) cursor.getString(locationIdx) else null
                     val accountId = if (accountIdx >= 0) cursor.getString(accountIdx) else null
+                    val accountComp = if (accountCompIdx >= 0) cursor.getString(accountCompIdx) else null
+                    val numberPresentation = if (presentationIdx >= 0 && !cursor.isNull(presentationIdx)) {
+                        cursor.getInt(presentationIdx)
+                    } else {
+                        CallLog.Calls.PRESENTATION_ALLOWED
+                    }
 
-                    val phoneKey = normalizePhoneKey(rawNumber)
+                    val phoneKey = if (BlockedNumberMatcher.isUnavailableCallerId(rawNumber, numberPresentation)) {
+                        ""
+                    } else {
+                        normalizePhoneKey(rawNumber)
+                    }
                     val matchedContact = if (phoneKey.isNotEmpty()) contactsByPhoneKey[phoneKey] else null
                     val resolvedName = matchedContact?.displayName?.takeIf { it.isNotBlank() }
                         ?: cachedName?.takeIf { it.isNotBlank() }
@@ -195,8 +222,20 @@ class DialerRepository(private val context: Context) {
                     val formatted = cachedFormatted?.takeIf { it.isNotBlank() }
                         ?: formatPhoneNumber(rawNumber)
 
-                    val isBlocked = direction == CallDirection.BLOCKED ||
-                        (phoneKey.isNotEmpty() && blockedPhoneKeys.contains(phoneKey))
+                    val isBlocked = BlockedNumberMatcher.isCallLogBlocked(
+                        rawNumber = rawNumber,
+                        direction = direction,
+                        blockedEntries = blockedNumbers,
+                        legacyBlockedKeys = blockedPhoneKeys,
+                        numberPresentation = numberPresentation,
+                        systemBlockedCheck = systemBlockedCheck
+                    )
+
+                    val resolvedSimLabel = DualSimManager.resolveCallLogSimLabel(
+                        phoneAccountId = accountId,
+                        phoneAccountComponentName = accountComp,
+                        activeSims = activeSimAccounts
+                    )
 
                     list.add(
                         CallLogItem(
@@ -210,8 +249,9 @@ class DialerRepository(private val context: Context) {
                             direction = direction,
                             isHd = isHd,
                             geocodedLocation = resolvedLocation,
-                            simLabel = "SIM 1",
+                            simLabel = resolvedSimLabel,
                             phoneAccountId = accountId,
+                            phoneAccountComponentName = accountComp,
                             photoUri = matchedContact?.photoUri,
                             isBlockedOrSpam = isBlocked
                         )
@@ -304,7 +344,8 @@ class DialerRepository(private val context: Context) {
             val emails: MutableList<String> = mutableListOf(),
             var address: String = "",
             var regionLocation: String? = null,
-            var notes: String = ""
+            var notes: String = "",
+            val customRingtoneUri: String? = null
         )
 
         val contactsMap = LinkedHashMap<Long, MutableContact>()
@@ -316,7 +357,8 @@ class DialerRepository(private val context: Context) {
                 ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
                 ContactsContract.Contacts.PHOTO_URI,
                 ContactsContract.Contacts.STARRED,
-                ContactsContract.Contacts.CONTACT_LAST_UPDATED_TIMESTAMP
+                ContactsContract.Contacts.CONTACT_LAST_UPDATED_TIMESTAMP,
+                ContactsContract.Contacts.CUSTOM_RINGTONE
             )
 
             contentResolver.query(
@@ -332,6 +374,7 @@ class DialerRepository(private val context: Context) {
                 val photoIdx = cursor.getColumnIndex(ContactsContract.Contacts.PHOTO_URI)
                 val starredIdx = cursor.getColumnIndex(ContactsContract.Contacts.STARRED)
                 val updatedIdx = cursor.getColumnIndex(ContactsContract.Contacts.CONTACT_LAST_UPDATED_TIMESTAMP)
+                val ringtoneIdx = cursor.getColumnIndex(ContactsContract.Contacts.CUSTOM_RINGTONE)
 
                 while (cursor.moveToNext()) {
                     val id = if (idIdx >= 0) cursor.getLong(idIdx) else continue
@@ -340,6 +383,11 @@ class DialerRepository(private val context: Context) {
                     val photo = if (photoIdx >= 0) cursor.getString(photoIdx) else null
                     val starred = if (starredIdx >= 0) cursor.getInt(starredIdx) == 1 else false
                     val updated = if (updatedIdx >= 0) cursor.getLong(updatedIdx) else id
+                    val customRingtone = if (ringtoneIdx >= 0) {
+                        cursor.getString(ringtoneIdx)?.trim()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
 
                     contactsMap[id] = MutableContact(
                         id = id,
@@ -347,7 +395,8 @@ class DialerRepository(private val context: Context) {
                         displayName = name.ifBlank { "Unnamed" },
                         photoUri = photo,
                         isStarred = starred,
-                        lastUpdatedTimestamp = updated
+                        lastUpdatedTimestamp = updated,
+                        customRingtoneUri = customRingtone
                     )
                 }
             }
@@ -516,7 +565,8 @@ class DialerRepository(private val context: Context) {
                 address = mc.address,
                 notes = mc.notes,
                 lastUpdatedTimestamp = mc.lastUpdatedTimestamp,
-                timesContacted = totalTimesContacted
+                timesContacted = totalTimesContacted,
+                customRingtoneUri = mc.customRingtoneUri
             )
         }
     }
@@ -567,6 +617,13 @@ class DialerRepository(private val context: Context) {
                     form = form
                 )
                 contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+                val ringtoneResult = writeContactCustomRingtoneSync(form.contactId, form.customRingtoneUri)
+                if (ringtoneResult.isFailure) {
+                    return@withContext Result.failure(
+                        ringtoneResult.exceptionOrNull()
+                            ?: IllegalStateException("Contact updated, but custom ringtone could not be saved.")
+                    )
+                }
                 com.example.telecom.CallStateManager.invalidateCallerCache()
                 return@withContext Result.success(form.contactId)
             } else {
@@ -593,10 +650,135 @@ class DialerRepository(private val context: Context) {
                 } else {
                     0L
                 }
+                if (!form.customRingtoneUri.isNullOrBlank()) {
+                    val ringtoneResult = writeContactCustomRingtoneSync(newContactId, form.customRingtoneUri)
+                    if (ringtoneResult.isFailure) {
+                        return@withContext Result.failure(
+                            ringtoneResult.exceptionOrNull()
+                                ?: IllegalStateException("Contact saved, but custom ringtone could not be applied.")
+                        )
+                    }
+                }
                 return@withContext Result.success(newContactId)
             }
         } catch (e: Exception) {
             return@withContext Result.failure(e)
+        }
+    }
+
+    /**
+     * Persists or clears a contact-specific ringtone via [ContactsContract.Contacts.CUSTOM_RINGTONE].
+     * Passing `null` or blank clears the custom ringtone so the contact follows the system default.
+     * Never reports success when permission is denied, the contact is missing, or `update()` returns 0.
+     */
+    suspend fun updateContactRingtone(
+        contactId: Long,
+        ringtoneUri: String?
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val result = writeContactCustomRingtoneSync(contactId, ringtoneUri)
+        if (result.isSuccess) {
+            com.example.telecom.CallStateManager.invalidateCallerCache()
+        }
+        result
+    }
+
+    private fun writeContactCustomRingtoneSync(
+        contactId: Long,
+        ringtoneUri: String?
+    ): Result<Unit> {
+        if (!hasPermission(Manifest.permission.WRITE_CONTACTS)) {
+            return Result.failure(
+                SecurityException("Contacts write permission is required to save a custom ringtone.")
+            )
+        }
+        if (contactId <= 0L) {
+            return Result.failure(
+                IllegalArgumentException("Contact must be saved before assigning a custom ringtone.")
+            )
+        }
+        val normalizedUri: String? = if (ringtoneUri.isNullOrBlank() || ringtoneUri.equals("default", ignoreCase = true)) {
+            null
+        } else {
+            val parsed = com.example.telecom.CallSettingsController.parseValidRingtoneUriOrNull(ringtoneUri)
+                ?: return Result.failure(IllegalArgumentException("Selected ringtone URI is invalid."))
+            parsed.toString()
+        }
+
+        return try {
+            val contactUri = ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, contactId)
+            val values = ContentValues().apply {
+                if (normalizedUri == null) {
+                    putNull(ContactsContract.Contacts.CUSTOM_RINGTONE)
+                } else {
+                    put(ContactsContract.Contacts.CUSTOM_RINGTONE, normalizedUri)
+                }
+            }
+            val updatedRows = contentResolver.update(contactUri, values, null, null)
+            if (updatedRows <= 0) {
+                Result.failure(
+                    IllegalStateException("Contact not found or custom ringtone could not be saved.")
+                )
+            } else {
+                Result.success(Unit)
+            }
+        } catch (se: SecurityException) {
+            Result.failure(se)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Reads the persisted [ContactsContract.Contacts.CUSTOM_RINGTONE] URI for [contactId],
+     * returning `null` when no custom ringtone is assigned (system default) or when unreadable.
+     */
+    suspend fun getContactCustomRingtoneUri(contactId: Long): String? = withContext(Dispatchers.IO) {
+        if (contactId <= 0L || !hasPermission(Manifest.permission.READ_CONTACTS)) {
+            return@withContext null
+        }
+        try {
+            val contactUri = ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, contactId)
+            contentResolver.query(
+                contactUri,
+                arrayOf(ContactsContract.Contacts.CUSTOM_RINGTONE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.trim()?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Resolves a human-readable ringtone label for a contact's [customRingtoneUri].
+     * Returns `"Follow system"` when no custom ringtone is assigned.
+     */
+    fun resolveRingtoneDisplayTitle(
+        customRingtoneUri: String?,
+        availableRingtones: List<RingtoneOption> = cachedSystemRingtones.orEmpty()
+    ): String {
+        val trimmed = customRingtoneUri?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.equals("default", ignoreCase = true)) {
+            return "Follow system"
+        }
+        availableRingtones.firstOrNull { it.uriString == trimmed }?.let { return it.title }
+        return try {
+            val parsed = com.example.telecom.CallSettingsController.parseValidRingtoneUriOrNull(trimmed)
+                ?: return "Follow system"
+            RingtoneManager.getRingtone(context, parsed)
+                ?.getTitle(context)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: "Custom ringtone"
+        } catch (_: Throwable) {
+            "Custom ringtone"
         }
     }
 
@@ -940,8 +1122,20 @@ class DialerRepository(private val context: Context) {
         saveRecycleBinEntries(updated)
     }
 
+    suspend fun permanentlyDeleteFromRecycleBinAsync(deletedId: String) = withContext(Dispatchers.IO) {
+        permanentlyDeleteFromRecycleBin(deletedId)
+    }
+
     fun emptyRecycleBin() {
         saveRecycleBinEntries(emptyList())
+    }
+
+    suspend fun emptyRecycleBinAsync() = withContext(Dispatchers.IO) {
+        emptyRecycleBin()
+    }
+
+    suspend fun loadRecycleBinContactsAsync(): List<DeletedContactEntry> = withContext(Dispatchers.IO) {
+        loadRecycleBinContacts()
     }
 
     /**
@@ -963,34 +1157,48 @@ class DialerRepository(private val context: Context) {
     }
 
     /**
-     * Blocked Numbers & Spam management using Android BlockedNumberContract (when Default Dialer) + local storage.
+     * Blocked Numbers management using HET Dialer's local persistent records plus
+     * read-only Android BlockedNumberContract queries (when permitted).
      */
+    private fun loadLocalBlockedNumbers(): List<BlockedNumberEntry> {
+        val localRaw = prefs.getString("local_blocked_numbers_json", null) ?: return emptyList()
+        val result = mutableListOf<BlockedNumberEntry>()
+        val seenKeys = HashSet<String>()
+        try {
+            val arr = JSONArray(localRaw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val num = obj.optString("number").trim()
+                val key = BlockedNumberMatcher.canonicalStorageKey(num)
+                if (key.isNotEmpty() && seenKeys.add(key)) {
+                    result.add(
+                        BlockedNumberEntry(
+                            id = obj.optLong("id", (i + 1).toLong()),
+                            number = num,
+                            formattedNumber = formatPhoneNumber(num),
+                            label = obj.optString("label", ""),
+                            addedTimestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return result
+    }
+
     suspend fun loadBlockedNumbers(): List<BlockedNumberEntry> = withContext(Dispatchers.IO) {
         val map = LinkedHashMap<String, BlockedNumberEntry>()
 
         // Load from local persistent list
-        val localRaw = prefs.getString("local_blocked_numbers_json", null)
-        if (!localRaw.isNullOrBlank()) {
-            try {
-                val arr = JSONArray(localRaw)
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val num = obj.optString("number")
-                    val key = normalizePhoneKey(num)
-                    if (key.isNotEmpty()) {
-                        map[key] = BlockedNumberEntry(
-                            id = obj.optLong("id", (i + 1).toLong()),
-                            number = num,
-                            formattedNumber = formatPhoneNumber(num),
-                            addedTimestamp = obj.optLong("timestamp", System.currentTimeMillis())
-                        )
-                    }
-                }
-            } catch (_: Exception) {
+        for (entry in loadLocalBlockedNumbers()) {
+            val key = BlockedNumberMatcher.canonicalStorageKey(entry.number)
+            if (key.isNotEmpty() && !map.containsKey(key)) {
+                map[key] = entry
             }
         }
 
-        // Also query Android BlockedNumberContract if default dialer
+        // Also query Android BlockedNumberContract (read-only) when permitted
         try {
             if (BlockedNumberContract.canCurrentUserBlockNumbers(context)) {
                 contentResolver.query(
@@ -1007,8 +1215,8 @@ class DialerRepository(private val context: Context) {
                     val numIdx = cursor.getColumnIndex(BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER)
                     while (cursor.moveToNext()) {
                         val id = if (idIdx >= 0) cursor.getLong(idIdx) else 0L
-                        val num = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else ""
-                        val key = normalizePhoneKey(num)
+                        val num = if (numIdx >= 0) cursor.getString(numIdx).orEmpty().trim() else ""
+                        val key = BlockedNumberMatcher.canonicalStorageKey(num)
                         if (key.isNotEmpty() && !map.containsKey(key)) {
                             map[key] = BlockedNumberEntry(
                                 id = id,
@@ -1027,22 +1235,27 @@ class DialerRepository(private val context: Context) {
         map.values.toList()
     }
 
-    suspend fun blockNumber(rawNumber: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun blockNumber(rawNumber: String, label: String = ""): Boolean = withContext(Dispatchers.IO) {
         val clean = rawNumber.trim()
-        val key = normalizePhoneKey(clean)
-        if (key.isEmpty()) return@withContext false
+        if (BlockedNumberMatcher.isUnavailableCallerId(clean)) return@withContext false
 
-        val current = loadBlockedNumbers().toMutableList()
-        if (current.none { normalizePhoneKey(it.number) == key }) {
+        val cleanLabel = label.trim()
+        val current = loadLocalBlockedNumbers().toMutableList()
+        val existingIndex = current.indexOfFirst { BlockedNumberMatcher.numbersMatch(it.number, clean) }
+        if (existingIndex < 0) {
             current.add(
                 0,
                 BlockedNumberEntry(
                     id = System.currentTimeMillis(),
                     number = clean,
                     formattedNumber = formatPhoneNumber(clean),
+                    label = cleanLabel,
                     addedTimestamp = System.currentTimeMillis()
                 )
             )
+            saveLocalBlockedNumbers(current)
+        } else if (cleanLabel.isNotEmpty() && current[existingIndex].label.isBlank()) {
+            current[existingIndex] = current[existingIndex].copy(label = cleanLabel)
             saveLocalBlockedNumbers(current)
         }
 
@@ -1060,15 +1273,27 @@ class DialerRepository(private val context: Context) {
 
     suspend fun unblockNumber(rawNumber: String): Boolean = withContext(Dispatchers.IO) {
         val clean = rawNumber.trim()
-        val key = normalizePhoneKey(clean)
-        if (key.isEmpty()) return@withContext false
+        if (BlockedNumberMatcher.isUnavailableCallerId(clean)) return@withContext false
 
-        val updated = loadBlockedNumbers().filterNot { normalizePhoneKey(it.number) == key }
+        val current = loadLocalBlockedNumbers()
+        val matchedVariants = current
+            .filter { BlockedNumberMatcher.numbersMatch(it.number, clean) }
+            .map { it.number }
+        val updated = current.filterNot { BlockedNumberMatcher.numbersMatch(it.number, clean) }
         saveLocalBlockedNumbers(updated)
 
         try {
             if (BlockedNumberContract.canCurrentUserBlockNumbers(context)) {
-                BlockedNumberContract.unblock(context, clean)
+                val candidates = linkedSetOf(clean)
+                candidates.addAll(matchedVariants)
+                val canonical = BlockedNumberMatcher.canonicalStorageKey(clean)
+                if (canonical.isNotEmpty()) candidates.add(canonical)
+                candidates.forEach { candidate ->
+                    try {
+                        BlockedNumberContract.unblock(context, candidate)
+                    } catch (_: Exception) {
+                    }
+                }
             }
         } catch (_: Exception) {
         }
@@ -1081,6 +1306,7 @@ class DialerRepository(private val context: Context) {
             val obj = JSONObject().apply {
                 put("id", item.id)
                 put("number", item.number)
+                put("label", item.label)
                 put("timestamp", item.addedTimestamp)
             }
             arr.put(obj)
@@ -1089,22 +1315,12 @@ class DialerRepository(private val context: Context) {
     }
 
     fun isNumberBlockedSync(rawNumber: String): Boolean {
-        val key = normalizePhoneKey(rawNumber)
-        if (key.isEmpty()) return false
-        val localRaw = prefs.getString("local_blocked_numbers_json", null)
-        if (!localRaw.isNullOrBlank()) {
-            try {
-                val arr = JSONArray(localRaw)
-                for (i in 0 until arr.length()) {
-                    val num = arr.getJSONObject(i).optString("number")
-                    if (normalizePhoneKey(num) == key) return true
-                }
-            } catch (_: Exception) {
-            }
-        }
+        if (BlockedNumberMatcher.isUnavailableCallerId(rawNumber)) return false
+        val localEntries = loadLocalBlockedNumbers()
+        if (BlockedNumberMatcher.isNumberBlocked(rawNumber, localEntries)) return true
         return try {
             if (BlockedNumberContract.canCurrentUserBlockNumbers(context)) {
-                BlockedNumberContract.isBlocked(context, rawNumber)
+                BlockedNumberContract.isBlocked(context, rawNumber.trim())
             } else {
                 false
             }
@@ -1328,14 +1544,15 @@ class DialerRepository(private val context: Context) {
             val rm = RingtoneManager(context).apply {
                 setType(RingtoneManager.TYPE_RINGTONE)
             }
-            val cursor = rm.cursor
-            var count = 0
-            while (cursor != null && cursor.moveToNext() && count < 25) {
-                count++
-                val title = cursor.getString(RingtoneManager.TITLE_COLUMN_INDEX).orEmpty()
-                val uri = rm.getRingtoneUri(cursor.position)?.toString().orEmpty()
-                if (title.isNotBlank() && uri.isNotBlank() && options.none { it.uriString == uri }) {
-                    options.add(RingtoneOption(title = title, uriString = uri))
+            rm.cursor?.use { cursor ->
+                var count = 0
+                while (cursor.moveToNext() && count < 25) {
+                    count++
+                    val title = cursor.getString(RingtoneManager.TITLE_COLUMN_INDEX).orEmpty()
+                    val uri = rm.getRingtoneUri(cursor.position)?.toString().orEmpty()
+                    if (title.isNotBlank() && uri.isNotBlank() && options.none { it.uriString == uri }) {
+                        options.add(RingtoneOption(title = title, uriString = uri))
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -1450,9 +1667,24 @@ class DialerRepository(private val context: Context) {
         return prefs.getString("call_note_$key", "") ?: ""
     }
 
+    suspend fun loadCallNoteAsync(
+        number: String,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): String = withContext(ioDispatcher) {
+        loadCallNote(number)
+    }
+
     fun saveCallNote(number: String, note: String) {
         val key = normalizePhoneKey(number).ifBlank { "general" }
         prefs.edit().putString("call_note_$key", note).apply()
+    }
+
+    suspend fun saveCallNoteAsync(
+        number: String,
+        note: String,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ) = withContext(ioDispatcher) {
+        saveCallNote(number, note)
     }
 
     fun hasSeenRolePrompt(): Boolean = prefs.getBoolean("seen_default_dialer_prompt", false)
@@ -1460,4 +1692,115 @@ class DialerRepository(private val context: Context) {
     fun markSeenRolePrompt() {
         prefs.edit().putBoolean("seen_default_dialer_prompt", true).apply()
     }
+
+    /**
+     * Loads Speed Dial assignments for digits 1..9 from app-private backup-excluded prefs,
+     * migrating any legacy `pref_speed_dial_2..9` values once if present.
+     */
+    fun loadSpeedDialEntries(): Map<Int, SpeedDialEntry> = synchronized(speedDialLock) {
+        migrateLegacySpeedDialIfNeeded()
+        val result = linkedMapOf<Int, SpeedDialEntry>()
+        for (digit in SPEED_DIAL_MIN_DIGIT..SPEED_DIAL_MAX_DIGIT) {
+            getSpeedDialEntry(digit)?.let { entry ->
+                result[digit] = entry
+            }
+        }
+        result
+    }
+
+    suspend fun loadSpeedDialEntriesAsync(
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): Map<Int, SpeedDialEntry> = withContext(ioDispatcher) {
+        loadSpeedDialEntries()
+    }
+
+    fun getSpeedDialEntry(digit: Int): SpeedDialEntry? {
+        if (digit !in SPEED_DIAL_MIN_DIGIT..SPEED_DIAL_MAX_DIGIT) return null
+        val raw = prefs.getString("$SPEED_DIAL_KEY_PREFIX$digit", null)?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        return try {
+            val obj = JSONObject(raw)
+            val phone = obj.optString("phoneNumber", "").trim()
+            if (phone.isEmpty()) return null
+            val contactName = obj.optString("contactName", "").trim()
+            val contactId = if (obj.has("contactId") && !obj.isNull("contactId")) {
+                obj.optLong("contactId", -1L).takeIf { it > 0L }
+            } else {
+                null
+            }
+            val photoUri = obj.optString("photoUri", "").trim().takeIf { it.isNotEmpty() }
+            SpeedDialEntry(
+                digit = digit,
+                phoneNumber = phone,
+                contactName = contactName,
+                contactId = contactId,
+                photoUri = photoUri
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveSpeedDialEntry(entry: SpeedDialEntry): Map<Int, SpeedDialEntry> = synchronized(speedDialLock) {
+        if (entry.digit !in SPEED_DIAL_MIN_DIGIT..SPEED_DIAL_MAX_DIGIT) {
+            return@synchronized loadSpeedDialEntries()
+        }
+        val cleanPhone = entry.phoneNumber.trim()
+        if (cleanPhone.isEmpty()) {
+            return@synchronized clearSpeedDialEntry(entry.digit)
+        }
+        val json = JSONObject().apply {
+            put("digit", entry.digit)
+            put("phoneNumber", cleanPhone)
+            put("contactName", entry.contactName.trim())
+            if (entry.contactId != null && entry.contactId > 0L) {
+                put("contactId", entry.contactId)
+            }
+            if (!entry.photoUri.isNullOrBlank()) {
+                put("photoUri", entry.photoUri.trim())
+            }
+        }
+        prefs.edit().putString("$SPEED_DIAL_KEY_PREFIX${entry.digit}", json.toString()).apply()
+        loadSpeedDialEntries()
+    }
+
+    fun clearSpeedDialEntry(digit: Int): Map<Int, SpeedDialEntry> = synchronized(speedDialLock) {
+        if (digit in SPEED_DIAL_MIN_DIGIT..SPEED_DIAL_MAX_DIGIT) {
+            prefs.edit().remove("$SPEED_DIAL_KEY_PREFIX$digit").apply()
+        }
+        loadSpeedDialEntries()
+    }
+
+    private fun migrateLegacySpeedDialIfNeeded() {
+        if (prefs.getBoolean(SPEED_DIAL_LEGACY_MIGRATED_KEY, false)) return
+        try {
+            val legacyPrefs = appContext.getSharedPreferences("color_dialer_prefs_v1", Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            val legacyEditor = legacyPrefs.edit()
+            for (digit in 2..9) {
+                val legacyNumber = legacyPrefs.getString("pref_speed_dial_$digit", "").orEmpty().trim()
+                val currentKey = "$SPEED_DIAL_KEY_PREFIX$digit"
+                if (legacyNumber.isNotEmpty() && prefs.getString(currentKey, null).isNullOrBlank()) {
+                    val migratedJson = JSONObject().apply {
+                        put("digit", digit)
+                        put("phoneNumber", legacyNumber)
+                        put("contactName", "")
+                    }
+                    editor.putString(currentKey, migratedJson.toString())
+                }
+                if (legacyPrefs.contains("pref_speed_dial_$digit")) {
+                    legacyEditor.remove("pref_speed_dial_$digit")
+                }
+            }
+            editor.putBoolean(SPEED_DIAL_LEGACY_MIGRATED_KEY, true).apply()
+            legacyEditor.apply()
+        } catch (_: Exception) {
+            prefs.edit().putBoolean(SPEED_DIAL_LEGACY_MIGRATED_KEY, true).apply()
+        }
+    }
 }
+
+private const val SPEED_DIAL_MIN_DIGIT = 1
+private const val SPEED_DIAL_MAX_DIGIT = 9
+private const val SPEED_DIAL_KEY_PREFIX = "speed_dial_slot_"
+private const val SPEED_DIAL_LEGACY_MIGRATED_KEY = "speed_dial_legacy_v1_migrated"

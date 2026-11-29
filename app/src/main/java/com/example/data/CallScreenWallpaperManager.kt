@@ -5,12 +5,18 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.ui.graphics.Color
+import com.example.model.OngoingButtonVisualStyle
+import com.example.model.WaveformAccentStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
 
 enum class CallWallpaperType(val label: String) {
     SYSTEM_DEFAULT("System Default"),
@@ -33,6 +39,17 @@ data class BuiltInCallWallpaper(
     val primaryGlow: Color,
     val secondaryGlow: Color,
     val tertiaryGlow: Color
+)
+
+data class OngoingCallThemePreset(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val accentColor: Color,
+    val swatchColors: List<Color>,
+    val wallpaperConfig: CallWallpaperConfig,
+    val buttonStyle: OngoingButtonVisualStyle,
+    val waveformAccentStyle: WaveformAccentStyle
 )
 
 data class CallWallpaperConfig(
@@ -81,9 +98,11 @@ object CallScreenWallpaperManager {
     private const val KEY_WALLPAPER_BUILTIN_ID = "pref_call_wallpaper_builtin_id"
     private const val KEY_WALLPAPER_BLUR_DP = "pref_call_wallpaper_blur_dp"
     private const val KEY_WALLPAPER_DARKEN_ALPHA = "pref_call_wallpaper_darken_alpha"
+    private const val KEY_ONGOING_CALL_THEME_ID = "pref_ongoing_call_theme_id"
     private const val WALLPAPER_DIR_NAME = "call_wallpapers"
 
     const val DEFAULT_BUILT_IN_ID = "builtin_emerald_aurora"
+    const val DEFAULT_ONGOING_THEME_ID = "classic_coloros"
     const val MIN_BLUR_DP = 0f
     const val MAX_BLUR_DP = 25f
     const val MIN_DARKEN_ALPHA = 0f
@@ -181,14 +200,136 @@ object CallScreenWallpaperManager {
         )
     )
 
+    val ONGOING_CALL_THEMES: List<OngoingCallThemePreset> = listOf(
+        OngoingCallThemePreset(
+            id = DEFAULT_ONGOING_THEME_ID,
+            title = "HET Classic",
+            subtitle = "Deep violet bloom & original glass",
+            accentColor = Color(0xFF9D7BFF),
+            swatchColors = listOf(Color(0xFF1A1133), Color(0xFF9C4B22), Color(0xFF07050E)),
+            wallpaperConfig = CallWallpaperConfig(
+                type = CallWallpaperType.SYSTEM_DEFAULT,
+                mediaUri = "",
+                builtInId = DEFAULT_BUILT_IN_ID,
+                blurRadiusDp = 0f,
+                darkenAlpha = DEFAULT_DARKEN_ALPHA
+            ),
+            buttonStyle = OngoingButtonVisualStyle.DEFAULT_PURPLE_GLASS,
+            waveformAccentStyle = WaveformAccentStyle.BLUE_CYAN
+        ),
+        OngoingCallThemePreset(
+            id = "liquid_ocean",
+            title = "Liquid Ocean",
+            subtitle = "Sapphire abyss & liquid blue glass",
+            accentColor = Color(0xFF00BBF9),
+            swatchColors = listOf(Color(0xFF030D1A), Color(0xFF00BBF9), Color(0xFF00F5D4)),
+            wallpaperConfig = CallWallpaperConfig(
+                type = CallWallpaperType.BUILT_IN,
+                mediaUri = "",
+                builtInId = "builtin_ocean_abyss",
+                blurRadiusDp = 4f,
+                darkenAlpha = 0.18f
+            ),
+            buttonStyle = OngoingButtonVisualStyle.LIQUID_GLASS,
+            waveformAccentStyle = WaveformAccentStyle.BLUE_CYAN
+        ),
+        OngoingCallThemePreset(
+            id = "emerald_aurora",
+            title = "Emerald Aurora",
+            subtitle = "Jade mist & luminous rim controls",
+            accentColor = Color(0xFF2AD66C),
+            swatchColors = listOf(Color(0xFF041712), Color(0xFF2AD66C), Color(0xFF00B8A9)),
+            wallpaperConfig = CallWallpaperConfig(
+                type = CallWallpaperType.BUILT_IN,
+                mediaUri = "",
+                builtInId = "builtin_emerald_aurora",
+                blurRadiusDp = 2f,
+                darkenAlpha = 0.16f
+            ),
+            buttonStyle = OngoingButtonVisualStyle.NEON_RIM,
+            waveformAccentStyle = WaveformAccentStyle.AURORA_SPECTRUM
+        ),
+        OngoingCallThemePreset(
+            id = "cosmic_nebula",
+            title = "Cosmic Nebula",
+            subtitle = "Magenta starlight & frosted glass",
+            accentColor = Color(0xFFF72585),
+            swatchColors = listOf(Color(0xFF0B071E), Color(0xFF9D4EDD), Color(0xFFF72585)),
+            wallpaperConfig = CallWallpaperConfig(
+                type = CallWallpaperType.BUILT_IN,
+                mediaUri = "",
+                builtInId = "builtin_cosmic_nebula",
+                blurRadiusDp = 2f,
+                darkenAlpha = 0.16f
+            ),
+            buttonStyle = OngoingButtonVisualStyle.LIQUID_GLASS,
+            waveformAccentStyle = WaveformAccentStyle.AURORA_SPECTRUM
+        ),
+        OngoingCallThemePreset(
+            id = "golden_dusk",
+            title = "Golden Dusk",
+            subtitle = "Warm amber horizon & classic glass",
+            accentColor = Color(0xFFFF8C42),
+            swatchColors = listOf(Color(0xFF170B06), Color(0xFFFF8C42), Color(0xFFE84855)),
+            wallpaperConfig = CallWallpaperConfig(
+                type = CallWallpaperType.BUILT_IN,
+                mediaUri = "",
+                builtInId = "builtin_golden_dusk",
+                blurRadiusDp = 0f,
+                darkenAlpha = 0.18f
+            ),
+            buttonStyle = OngoingButtonVisualStyle.DEFAULT_PURPLE_GLASS,
+            waveformAccentStyle = WaveformAccentStyle.MATCH_THEME_ACCENT
+        ),
+        OngoingCallThemePreset(
+            id = "frosted_crystal",
+            title = "Frosted Crystal",
+            subtitle = "Soft diffused ice & crisp crystal buttons",
+            accentColor = Color(0xFF80D8FF),
+            swatchColors = listOf(Color(0xFF08203E), Color(0xFF80D8FF), Color(0xFFEAF3FF)),
+            wallpaperConfig = CallWallpaperConfig(
+                type = CallWallpaperType.BUILT_IN,
+                mediaUri = "",
+                builtInId = "builtin_ocean_abyss",
+                blurRadiusDp = 12f,
+                darkenAlpha = 0.24f
+            ),
+            buttonStyle = OngoingButtonVisualStyle.FROSTED_SOLID,
+            waveformAccentStyle = WaveformAccentStyle.AURORA_SPECTRUM
+        ),
+        OngoingCallThemePreset(
+            id = "crimson_velvet",
+            title = "Crimson Velvet",
+            subtitle = "Ruby silk & luminous metallic rim",
+            accentColor = Color(0xFFFF4D6D),
+            swatchColors = listOf(Color(0xFF180509), Color(0xFFE63946), Color(0xFFFF758F)),
+            wallpaperConfig = CallWallpaperConfig(
+                type = CallWallpaperType.BUILT_IN,
+                mediaUri = "",
+                builtInId = "builtin_crimson_velvet",
+                blurRadiusDp = 2f,
+                darkenAlpha = 0.20f
+            ),
+            buttonStyle = OngoingButtonVisualStyle.NEON_RIM,
+            waveformAccentStyle = WaveformAccentStyle.MATCH_THEME_ACCENT
+        )
+    )
+
     @Volatile
     private var isInitialized = false
 
     private val _appliedConfig = MutableStateFlow(CallWallpaperConfig())
     val appliedConfig: StateFlow<CallWallpaperConfig> = _appliedConfig.asStateFlow()
 
+    private val _selectedOngoingThemeId = MutableStateFlow(DEFAULT_ONGOING_THEME_ID)
+    val selectedOngoingThemeId: StateFlow<String> = _selectedOngoingThemeId.asStateFlow()
+
     fun findBuiltInWallpaper(id: String?): BuiltInCallWallpaper {
         return BUILT_IN_WALLPAPERS.firstOrNull { it.id == id } ?: BUILT_IN_WALLPAPERS.first()
+    }
+
+    fun findOngoingCallTheme(id: String?): OngoingCallThemePreset {
+        return ONGOING_CALL_THEMES.firstOrNull { it.id == id } ?: ONGOING_CALL_THEMES.first()
     }
 
     fun ensureInitialized(context: Context): CallWallpaperConfig {
@@ -203,10 +344,52 @@ object CallScreenWallpaperManager {
         return _appliedConfig.value
     }
 
+    /**
+     * Resolves a persisted app-private `file://` media URI after device-to-device restore.
+     * If the original absolute path points to a different user/device prefix (e.g. `/data/user/10/...`),
+     * safely re-bases only the validated filename into `context.filesDir/<expectedDirName>/` without
+     * copying or duplicating the media file.
+     */
+    fun resolveRestorableLocalMediaUri(
+        context: Context,
+        rawUri: String,
+        expectedDirName: String
+    ): String {
+        val trimmed = rawUri.trim()
+        if (trimmed.isBlank()) return ""
+        val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return trimmed
+        if (!"file".equals(parsed.scheme, ignoreCase = true)) {
+            return trimmed
+        }
+        val path = parsed.path?.takeIf { it.isNotBlank() } ?: return trimmed
+        val directFile = File(path)
+        if (directFile.exists() && directFile.isFile && directFile.length() > 0L) {
+            return trimmed
+        }
+        val parentName = directFile.parentFile?.name
+        val normalizedPath = path.replace('\\', '/')
+        val matchesExpectedDir = parentName == expectedDirName ||
+            normalizedPath.contains("/$expectedDirName/")
+        if (!matchesExpectedDir) {
+            return trimmed
+        }
+        val fileName = directFile.name
+        if (fileName.isBlank() || fileName.contains("..") || fileName.contains('/') || fileName.contains('\\')) {
+            return trimmed
+        }
+        val rebasedFile = File(File(context.applicationContext.filesDir, expectedDirName), fileName)
+        return if (rebasedFile.exists() && rebasedFile.isFile && rebasedFile.length() > 0L) {
+            Uri.fromFile(rebasedFile).toString()
+        } else {
+            trimmed
+        }
+    }
+
     fun loadSavedConfig(context: Context): CallWallpaperConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val rawType = CallWallpaperType.fromName(prefs.getString(KEY_WALLPAPER_TYPE, null))
-        val rawUri = prefs.getString(KEY_WALLPAPER_MEDIA_URI, "").orEmpty().trim()
+        val storedUri = prefs.getString(KEY_WALLPAPER_MEDIA_URI, "").orEmpty().trim()
+        val rawUri = resolveRestorableLocalMediaUri(context, storedUri, WALLPAPER_DIR_NAME)
         val rawBuiltInId = prefs.getString(KEY_WALLPAPER_BUILTIN_ID, DEFAULT_BUILT_IN_ID)
             ?.takeIf { it.isNotBlank() } ?: DEFAULT_BUILT_IN_ID
         val blurDp = prefs.getFloat(KEY_WALLPAPER_BLUR_DP, 0f).coerceIn(MIN_BLUR_DP, MAX_BLUR_DP)
@@ -216,6 +399,9 @@ object CallScreenWallpaperManager {
         val validatedType = when (rawType) {
             CallWallpaperType.PHOTO, CallWallpaperType.VIDEO -> {
                 if (rawUri.isNotBlank() && isMediaUriAccessible(context, rawUri)) {
+                    if (rawUri != storedUri) {
+                        prefs.edit().putString(KEY_WALLPAPER_MEDIA_URI, rawUri).apply()
+                    }
                     rawType
                 } else {
                     CallWallpaperType.SYSTEM_DEFAULT
@@ -236,9 +422,26 @@ object CallScreenWallpaperManager {
             blurRadiusDp = blurDp,
             darkenAlpha = darkenAlpha
         )
+        val savedOngoingThemeId = prefs.getString(KEY_ONGOING_CALL_THEME_ID, null)
+            ?.takeIf { id -> ONGOING_CALL_THEMES.any { it.id == id } }
+            ?: inferOngoingThemeId(resolvedConfig)
         _appliedConfig.value = resolvedConfig
+        _selectedOngoingThemeId.value = savedOngoingThemeId
         isInitialized = true
         return resolvedConfig
+    }
+
+    private fun inferOngoingThemeId(config: CallWallpaperConfig): String {
+        return when (config.type) {
+            CallWallpaperType.SYSTEM_DEFAULT -> DEFAULT_ONGOING_THEME_ID
+            CallWallpaperType.BUILT_IN -> {
+                ONGOING_CALL_THEMES.firstOrNull {
+                    it.wallpaperConfig.type == CallWallpaperType.BUILT_IN &&
+                        it.wallpaperConfig.builtInId == config.builtInId
+                }?.id ?: DEFAULT_ONGOING_THEME_ID
+            }
+            else -> DEFAULT_ONGOING_THEME_ID
+        }
     }
 
     fun sanitizeConfig(config: CallWallpaperConfig): CallWallpaperConfig {
@@ -261,10 +464,22 @@ object CallScreenWallpaperManager {
         )
     }
 
+    suspend fun ensureInitializedAsync(context: Context): CallWallpaperConfig =
+        withContext(Dispatchers.IO) {
+            ensureInitialized(context)
+        }
+
+    private val persistenceLock = Any()
+
     /**
-     * Persists and applies the given [config] to all incoming, outgoing, and ongoing call screens.
+     * Persists and applies the given [config] to all incoming, outgoing, and ongoing call screens,
+     * and cleans up obsolete local wallpaper files no longer referenced by active or studio configs.
      */
-    fun applyWallpaperToAllCalls(context: Context, config: CallWallpaperConfig): CallWallpaperConfig {
+    fun applyWallpaperToAllCalls(
+        context: Context,
+        config: CallWallpaperConfig,
+        additionalProtectedUris: Set<String> = emptySet()
+    ): CallWallpaperConfig = synchronized(persistenceLock) {
         val appContext = context.applicationContext
         val sanitized = sanitizeConfig(config)
 
@@ -275,17 +490,71 @@ object CallScreenWallpaperManager {
             .putString(KEY_WALLPAPER_BUILTIN_ID, sanitized.builtInId)
             .putFloat(KEY_WALLPAPER_BLUR_DP, sanitized.blurRadiusDp)
             .putFloat(KEY_WALLPAPER_DARKEN_ALPHA, sanitized.darkenAlpha)
-            .commit()
+            .apply()
 
         _appliedConfig.value = sanitized
+        _selectedOngoingThemeId.value = inferOngoingThemeId(sanitized)
         isInitialized = true
-        return sanitized
+        cleanupObsoleteWallpaperFiles(appContext, additionalProtectedUris)
+        sanitized
+    }
+
+    suspend fun applyWallpaperToAllCallsAsync(
+        context: Context,
+        config: CallWallpaperConfig,
+        additionalProtectedUris: Set<String> = emptySet()
+    ): CallWallpaperConfig = withContext(Dispatchers.IO) {
+        applyWallpaperToAllCalls(context, config, additionalProtectedUris)
     }
 
     /**
-     * Resets the call screen wallpaper back to System Default and clears custom adjustments.
+     * Applies and persists an [OngoingCallThemePreset] across both [CallScreenWallpaperManager]
+     * and [PersonalizationManager] so ongoing call backdrops, button glass styles, and waveform
+     * accents update immediately and survive app restarts.
+     */
+    fun applyOngoingCallTheme(
+        context: Context,
+        preset: OngoingCallThemePreset
+    ): OngoingCallThemePreset = synchronized(persistenceLock) {
+        val appContext = context.applicationContext
+        val sanitizedWallpaper = applyWallpaperToAllCalls(appContext, preset.wallpaperConfig)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ONGOING_CALL_THEME_ID, preset.id)
+            .apply()
+        _selectedOngoingThemeId.value = preset.id
+
+        PersonalizationManager.ensureInitialized(appContext)
+        val currentPersonalization = PersonalizationManager.appliedConfig.value
+        val updatedPersonalization = currentPersonalization.copy(
+            ongoingCall = currentPersonalization.ongoingCall.copy(
+                buttonStyle = preset.buttonStyle,
+                waveformAccentStyle = preset.waveformAccentStyle
+            )
+        )
+        PersonalizationManager.applyEverywhere(appContext, updatedPersonalization)
+        _appliedConfig.value = sanitizedWallpaper
+        preset
+    }
+
+    suspend fun applyOngoingCallThemeAsync(
+        context: Context,
+        preset: OngoingCallThemePreset
+    ): OngoingCallThemePreset = withContext(Dispatchers.IO) {
+        applyOngoingCallTheme(context, preset)
+    }
+
+    /**
+     * Resets the call screen wallpaper back to System Default, clears custom adjustments,
+     * and deletes obsolete call wallpaper files that are no longer referenced.
      */
     fun resetToDefault(context: Context): CallWallpaperConfig {
+        val appContext = context.applicationContext
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ONGOING_CALL_THEME_ID, DEFAULT_ONGOING_THEME_ID)
+            .apply()
+        _selectedOngoingThemeId.value = DEFAULT_ONGOING_THEME_ID
         val defaultConfig = CallWallpaperConfig(
             type = CallWallpaperType.SYSTEM_DEFAULT,
             mediaUri = "",
@@ -293,12 +562,82 @@ object CallScreenWallpaperManager {
             blurRadiusDp = 0f,
             darkenAlpha = DEFAULT_DARKEN_ALPHA
         )
-        return applyWallpaperToAllCalls(context, defaultConfig)
+        return applyWallpaperToAllCalls(appContext, defaultConfig)
     }
+
+    suspend fun resetToDefaultAsync(context: Context): CallWallpaperConfig =
+        withContext(Dispatchers.IO) {
+            resetToDefault(context)
+        }
+
+    /**
+     * Removes orphaned wallpaper files inside app-private `call_wallpapers/` while strictly
+     * preserving any file currently referenced by the active call wallpaper, active/draft
+     * personalization studio background, or [additionalProtectedUris].
+     */
+    fun cleanupObsoleteWallpaperFiles(
+        context: Context,
+        additionalProtectedUris: Set<String> = emptySet()
+    ): Int {
+        val appContext = context.applicationContext
+        val dir = File(appContext.filesDir, WALLPAPER_DIR_NAME)
+        if (!dir.exists() || !dir.isDirectory) return 0
+
+        val protectedPaths = buildSet {
+            resolveLocalFileCanonicalPath(_appliedConfig.value.mediaUri)?.let { add(it) }
+            resolveLocalFileCanonicalPath(
+                PersonalizationManager.appliedConfig.value.homeDialer.customBackgroundPhotoUri
+            )?.let { add(it) }
+            resolveLocalFileCanonicalPath(
+                PersonalizationManager.draftConfig.value.homeDialer.customBackgroundPhotoUri
+            )?.let { add(it) }
+            for (saved in PersonalizationManager.savedThemes.value) {
+                resolveLocalFileCanonicalPath(saved.config.homeDialer.customBackgroundPhotoUri)
+                    ?.let { add(it) }
+            }
+            for (uriStr in additionalProtectedUris) {
+                resolveLocalFileCanonicalPath(uriStr)?.let { add(it) }
+            }
+        }
+
+        var deletedCount = 0
+        val files = dir.listFiles().orEmpty()
+        for (file in files) {
+            if (!file.isFile) continue
+            val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+            if (canonical !in protectedPaths) {
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    deletedCount++
+                }
+            }
+        }
+        return deletedCount
+    }
+
+    private fun resolveLocalFileCanonicalPath(rawUri: String?): String? {
+        if (rawUri.isNullOrBlank()) return null
+        return try {
+            val uri = Uri.parse(rawUri.trim())
+            if (uri.scheme.equals("file", ignoreCase = true)) {
+                val path = uri.path ?: return null
+                val f = File(path)
+                runCatching { f.canonicalPath }.getOrElse { f.absolutePath }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun importAndPersistPhotoUriAsync(context: Context, sourceUri: Uri): Result<String> =
+        withContext(Dispatchers.IO) {
+            importAndPersistPhotoUri(context, sourceUri)
+        }
 
     /**
      * Retains URI read permission and copies the selected gallery photo (JPG, JPEG, PNG, WebP)
-     * into app-private storage so it survives app restarts and device reboots.
+     * into app-private storage under a unique filename so draft previews never clobber active files.
      */
     fun importAndPersistPhotoUri(context: Context, sourceUri: Uri): Result<String> {
         val appContext = context.applicationContext
@@ -328,7 +667,8 @@ object CallScreenWallpaperManager {
 
         return try {
             val dir = File(appContext.filesDir, WALLPAPER_DIR_NAME).apply { mkdirs() }
-            val targetFile = File(dir, "call_wallpaper_photo.$resolvedExt")
+            val uniqueSuffix = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+            val targetFile = File(dir, "call_wallpaper_photo_$uniqueSuffix.$resolvedExt")
             val copiedBytes = appContext.contentResolver.openInputStream(sourceUri)?.use { input ->
                 FileOutputStream(targetFile).use { output ->
                     input.copyTo(output)
@@ -352,15 +692,18 @@ object CallScreenWallpaperManager {
                     )
                 }
                 Result.success(Uri.fromFile(targetFile).toString())
-            } else if (isMimeValid || isExtValid) {
-                Result.success(sourceUri.toString())
             } else {
-                Result.failure(
-                    IllegalArgumentException("Unable to read the selected photo. Please choose a JPG, JPEG, PNG, or WebP image.")
-                )
+                if (targetFile.exists()) targetFile.delete()
+                if ((isMimeValid || isExtValid) && isMediaUriAccessible(appContext, sourceUri.toString())) {
+                    Result.success(sourceUri.toString())
+                } else {
+                    Result.failure(
+                        IllegalArgumentException("Unable to read the selected photo. Please choose a JPG, JPEG, PNG, or WebP image.")
+                    )
+                }
             }
         } catch (e: Exception) {
-            if (isMimeValid || isExtValid) {
+            if ((isMimeValid || isExtValid) && isMediaUriAccessible(appContext, sourceUri.toString())) {
                 Result.success(sourceUri.toString())
             } else {
                 Result.failure(
@@ -372,9 +715,14 @@ object CallScreenWallpaperManager {
         }
     }
 
+    suspend fun importAndPersistVideoUriAsync(context: Context, sourceUri: Uri): Result<String> =
+        withContext(Dispatchers.IO) {
+            importAndPersistVideoUri(context, sourceUri)
+        }
+
     /**
      * Retains URI read permission and copies the selected gallery video into app-private storage
-     * so it survives app restarts and device reboots.
+     * under a unique filename so draft previews never clobber active files.
      */
     fun importAndPersistVideoUri(context: Context, sourceUri: Uri): Result<String> {
         val appContext = context.applicationContext
@@ -405,7 +753,8 @@ object CallScreenWallpaperManager {
 
         return try {
             val dir = File(appContext.filesDir, WALLPAPER_DIR_NAME).apply { mkdirs() }
-            val targetFile = File(dir, "call_wallpaper_video.$resolvedExt")
+            val uniqueSuffix = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+            val targetFile = File(dir, "call_wallpaper_video_$uniqueSuffix.$resolvedExt")
             val copiedBytes = appContext.contentResolver.openInputStream(sourceUri)?.use { input ->
                 FileOutputStream(targetFile).use { output ->
                     input.copyTo(output)
@@ -415,10 +764,23 @@ object CallScreenWallpaperManager {
             if (copiedBytes > 0L && targetFile.exists()) {
                 Result.success(Uri.fromFile(targetFile).toString())
             } else {
-                Result.success(sourceUri.toString())
+                if (targetFile.exists()) targetFile.delete()
+                if (isMediaUriAccessible(appContext, sourceUri.toString())) {
+                    Result.success(sourceUri.toString())
+                } else {
+                    Result.failure(
+                        IllegalArgumentException("Unable to read the selected video file.")
+                    )
+                }
             }
-        } catch (_: Exception) {
-            Result.success(sourceUri.toString())
+        } catch (e: Exception) {
+            if (isMediaUriAccessible(appContext, sourceUri.toString())) {
+                Result.success(sourceUri.toString())
+            } else {
+                Result.failure(
+                    IllegalArgumentException(e.localizedMessage ?: "Failed to load selected video.")
+                )
+            }
         }
     }
 
@@ -437,28 +799,37 @@ object CallScreenWallpaperManager {
     fun isMediaUriAccessible(context: Context, rawUri: String): Boolean {
         if (rawUri.isBlank()) return false
         return try {
-            val uri = Uri.parse(rawUri)
+            val uri = Uri.parse(rawUri.trim())
             when (uri.scheme?.lowercase(Locale.US)) {
                 "file" -> {
                     val path = uri.path ?: return false
-                    File(path).exists()
+                    val file = File(path)
+                    file.exists() && file.isFile && file.canRead()
                 }
                 "content", "android.resource" -> {
-                    val fd = context.contentResolver.openAssetFileDescriptor(uri, "r")
-                    if (fd != null) {
-                        fd.close()
-                        true
+                    val afd = try {
+                        context.contentResolver.openAssetFileDescriptor(uri, "r")
+                    } catch (_: FileNotFoundException) {
+                        return false
+                    } catch (_: SecurityException) {
+                        return false
+                    } catch (_: IllegalArgumentException) {
+                        return false
+                    }
+                    if (afd != null) {
+                        afd.use { true }
                     } else {
-                        true
+                        context.contentResolver.openInputStream(uri)?.use { true } ?: false
                     }
                 }
-                else -> true
+                else -> false
             }
         } catch (_: SecurityException) {
             false
+        } catch (_: FileNotFoundException) {
+            false
         } catch (_: Exception) {
-            // In unit test environments or custom schemes, allow non-blank URIs unless explicitly missing file
-            !rawUri.startsWith("file://")
+            false
         }
     }
 

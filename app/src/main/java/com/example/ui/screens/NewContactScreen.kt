@@ -1,10 +1,8 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Matrix
-import android.graphics.Paint
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,6 +32,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -52,6 +51,7 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -61,10 +61,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,13 +89,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.ContactPhotoProcessor
 import com.example.model.ContactFormData
+import com.example.model.RingtoneOption
+import com.example.telecom.CallSettingsController
 import com.example.ui.components.ContactCircleAvatar
 import com.example.ui.theme.ColorOsGreen
 import com.example.ui.theme.ColorOsTextHint
 import com.example.ui.theme.ColorOsWhite
-import java.io.ByteArrayOutputStream
-import kotlin.math.max
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -110,11 +116,13 @@ fun NewContactScreen(
     initialForm: ContactFormData,
     onCancel: () -> Unit,
     onSave: (ContactFormData) -> Unit,
+    ringtones: List<RingtoneOption> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     BackHandler { onCancel() }
 
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val isEditing = initialForm.contactId != null
 
     var name by remember(initialForm) { mutableStateOf(initialForm.name) }
@@ -126,17 +134,62 @@ fun NewContactScreen(
     var jobTitle by remember(initialForm) { mutableStateOf(initialForm.jobTitle) }
     var address by remember(initialForm) { mutableStateOf(initialForm.address) }
     var notes by remember(initialForm) { mutableStateOf(initialForm.notes) }
-    var ringtoneLabel by remember { mutableStateOf("Follow system") }
+    var selectedRingtoneUri by remember(initialForm) {
+        mutableStateOf(initialForm.customRingtoneUri?.trim()?.takeIf { it.isNotEmpty() })
+    }
     var showRingtoneChoiceDialog by remember { mutableStateOf(false) }
+    var activePreviewRingtone by remember { mutableStateOf<Ringtone?>(null) }
     var showMoreFields by remember { mutableStateOf(true) }
 
-    var croppedPhotoBytes by remember(initialForm) { mutableStateOf(initialForm.photoBytes) }
-    var croppedPreviewBitmap by remember(initialForm) {
-        mutableStateOf<Bitmap?>(
-            initialForm.photoBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-        )
+    DisposableEffect(Unit) {
+        onDispose {
+            try {
+                activePreviewRingtone?.stop()
+            } catch (_: Throwable) {
+            }
+        }
     }
+
+    val ringtonePreviewVersion = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    val ringtoneLabel by produceState(
+        initialValue = run {
+            val currentUri = selectedRingtoneUri
+            if (currentUri.isNullOrBlank()) {
+                "Follow system"
+            } else {
+                ringtones.firstOrNull { it.uriString == currentUri }?.title ?: "Custom ringtone"
+            }
+        },
+        key1 = selectedRingtoneUri,
+        key2 = ringtones,
+        key3 = context
+    ) {
+        val currentUri = selectedRingtoneUri
+        if (currentUri.isNullOrBlank()) {
+            value = "Follow system"
+            return@produceState
+        }
+        val cachedMatch = ringtones.firstOrNull { it.uriString == currentUri }?.title
+        if (!cachedMatch.isNullOrBlank()) {
+            value = cachedMatch
+            return@produceState
+        }
+        value = CallSettingsController.resolveRingtoneTitleAsync(context, currentUri) ?: "Custom ringtone"
+    }
+
+    var croppedPhotoBytes by remember(initialForm) { mutableStateOf(initialForm.photoBytes) }
+    var croppedPreviewBitmap by remember(initialForm) { mutableStateOf<Bitmap?>(null) }
     var pendingCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isProcessingPhoto by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialForm.photoBytes) {
+        val bytes = initialForm.photoBytes
+        croppedPreviewBitmap = if (bytes != null && bytes.isNotEmpty()) {
+            ContactPhotoProcessor.decodePreviewBitmapFromBytes(bytes)
+        } else {
+            null
+        }
+    }
 
     var showSecondaryPhoneField by remember(initialForm) {
         mutableStateOf(initialForm.secondaryNumber.isNotBlank())
@@ -146,14 +199,19 @@ fun NewContactScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            try {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val decoded = BitmapFactory.decodeStream(stream)
+            coroutineScope.launch {
+                isProcessingPhoto = true
+                try {
+                    val decoded = ContactPhotoProcessor.decodeSampledBitmapFromUri(
+                        context = context,
+                        uri = uri
+                    )
                     if (decoded != null) {
                         pendingCropBitmap = decoded
                     }
+                } finally {
+                    isProcessingPhoto = false
                 }
-            } catch (_: Exception) {
             }
         }
     }
@@ -221,7 +279,8 @@ fun NewContactScreen(
                                 jobTitle = jobTitle,
                                 address = address,
                                 notes = notes,
-                                photoBytes = croppedPhotoBytes
+                                photoBytes = croppedPhotoBytes,
+                                customRingtoneUri = selectedRingtoneUri
                             )
                         )
                     }
@@ -259,7 +318,13 @@ fun NewContactScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         val previewBmp = croppedPreviewBitmap
-                        if (previewBmp != null) {
+                        if (isProcessingPhoto) {
+                            CircularProgressIndicator(
+                                color = ColorOsGreen,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        } else if (previewBmp != null && !previewBmp.isRecycled) {
                             Image(
                                 bitmap = previewBmp.asImageBitmap(),
                                 contentDescription = "Cropped contact photo preview",
@@ -394,6 +459,7 @@ fun NewContactScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .clickable { showRingtoneChoiceDialog = true }
+                        .testTag("contact_form_ringtone_row")
                 ) {
                     Row(
                         modifier = Modifier
@@ -526,27 +592,81 @@ fun NewContactScreen(
     }
 
     if (showRingtoneChoiceDialog) {
-        val options = listOf("Follow system", "OPPO Tune", "Calm Dawn", "Pure Bell", "Crystal")
+        val deviceRingtones = remember(ringtones) {
+            ringtones.filter { CallSettingsController.parseValidRingtoneUriOrNull(it.uriString) != null }
+        }
         AlertDialog(
-            onDismissRequest = { showRingtoneChoiceDialog = false },
+            onDismissRequest = {
+                try {
+                    activePreviewRingtone?.stop()
+                } catch (_: Throwable) {
+                }
+                showRingtoneChoiceDialog = false
+            },
             containerColor = cardBg,
             shape = RoundedCornerShape(22.dp),
             title = { Text("Contact ringtone", color = textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    options.forEach { option ->
+                LazyColumn(
+                    modifier = Modifier.height(280.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item(key = "follow_system_ringtone") {
+                        val isSelected = selectedRingtoneUri.isNullOrBlank()
                         Surface(
-                            color = if (ringtoneLabel == option) ColorOsGreen.copy(alpha = 0.14f) else pageBg,
+                            color = if (isSelected) ColorOsGreen.copy(alpha = 0.14f) else pageBg,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    ringtoneLabel = option
+                                    try {
+                                        activePreviewRingtone?.stop()
+                                    } catch (_: Throwable) {
+                                    }
+                                    selectedRingtoneUri = null
                                     showRingtoneChoiceDialog = false
+                                }
+                                .testTag("contact_form_ringtone_follow_system")
+                        ) {
+                            Text(
+                                text = if (isSelected) "✓ Follow system" else "Follow system",
+                                color = textPrimary,
+                                fontSize = 15.sp,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                    items(deviceRingtones, key = { it.uriString }) { option ->
+                        val isSelected = selectedRingtoneUri == option.uriString
+                        Surface(
+                            color = if (isSelected) ColorOsGreen.copy(alpha = 0.14f) else pageBg,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedRingtoneUri = option.uriString
+                                    val reqVersion = ringtonePreviewVersion.incrementAndGet()
+                                    try {
+                                        activePreviewRingtone?.stop()
+                                    } catch (_: Throwable) {
+                                    }
+                                    val parsed = CallSettingsController.parseValidRingtoneUriOrNull(option.uriString)
+                                    if (parsed != null) {
+                                        coroutineScope.launch {
+                                            val ringtone = CallSettingsController.loadRingtoneAsync(context, parsed)
+                                            if (ringtonePreviewVersion.get() == reqVersion && showRingtoneChoiceDialog) {
+                                                activePreviewRingtone = ringtone
+                                                try {
+                                                    ringtone?.play()
+                                                } catch (_: Throwable) {
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                         ) {
                             Text(
-                                text = if (ringtoneLabel == option) "✓ $option" else option,
+                                text = if (isSelected) "✓ ${option.title}" else option.title,
                                 color = textPrimary,
                                 fontSize = 15.sp,
                                 modifier = Modifier.padding(14.dp)
@@ -556,8 +676,16 @@ fun NewContactScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showRingtoneChoiceDialog = false }) {
-                    Text("Close", color = ColorOsGreen)
+                TextButton(
+                    onClick = {
+                        try {
+                            activePreviewRingtone?.stop()
+                        } catch (_: Throwable) {
+                        }
+                        showRingtoneChoiceDialog = false
+                    }
+                ) {
+                    Text("Done", color = ColorOsGreen)
                 }
             }
         )
@@ -584,16 +712,25 @@ private fun ContactPhotoCropAndPreviewDialog(
     onDismiss: () -> Unit,
     onConfirmCropped: (Bitmap, ByteArray) -> Unit
 ) {
+    val coroutineScope = rememberCoroutineScope()
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
+    var isCompressing by remember { mutableStateOf(false) }
+
+    // Safely recycle temporary source bitmap after the dialog leaves composition.
+    DisposableEffect(sourceBitmap) {
+        onDispose {
+            ContactPhotoProcessor.safeRecycle(sourceBitmap)
+        }
+    }
 
     val cardBg = MaterialTheme.colorScheme.surface
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isCompressing) onDismiss() },
         containerColor = cardBg,
         shape = RoundedCornerShape(24.dp),
         title = {
@@ -630,18 +767,20 @@ private fun ContactPhotoCropAndPreviewDialog(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        bitmap = sourceBitmap.asImageBitmap(),
-                        contentDescription = "Photo crop preview",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .offset { IntOffset(panX.roundToInt(), panY.roundToInt()) }
-                            .graphicsLayer(
-                                scaleX = zoom,
-                                scaleY = zoom
-                            )
-                    )
+                    if (!sourceBitmap.isRecycled) {
+                        Image(
+                            bitmap = sourceBitmap.asImageBitmap(),
+                            contentDescription = "Photo crop preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .offset { IntOffset(panX.roundToInt(), panY.roundToInt()) }
+                                .graphicsLayer(
+                                    scaleX = zoom,
+                                    scaleY = zoom
+                                )
+                        )
+                    }
                 }
 
                 Row(
@@ -657,6 +796,7 @@ private fun ContactPhotoCropAndPreviewDialog(
                     Slider(
                         value = zoom,
                         onValueChange = { zoom = it },
+                        enabled = !isCompressing,
                         valueRange = 1f..2.5f,
                         colors = SliderDefaults.colors(
                             thumbColor = ColorOsGreen,
@@ -669,57 +809,44 @@ private fun ContactPhotoCropAndPreviewDialog(
         },
         confirmButton = {
             Button(
+                enabled = !isCompressing,
                 onClick = {
-                    val cropped = renderCroppedContactBitmap(
-                        source = sourceBitmap,
-                        zoom = zoom,
-                        panX = panX,
-                        panY = panY,
-                        outputSize = 320
-                    )
-                    val out = ByteArrayOutputStream()
-                    cropped.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                    onConfirmCropped(cropped, out.toByteArray())
+                    if (isCompressing) return@Button
+                    isCompressing = true
+                    coroutineScope.launch {
+                        try {
+                            val cropped = runCatching {
+                                ContactPhotoProcessor.cropAndCompressContactPhoto(
+                                    source = sourceBitmap,
+                                    zoom = zoom,
+                                    panX = panX,
+                                    panY = panY,
+                                    outputSize = 320,
+                                    jpegQuality = 90
+                                )
+                            }.getOrNull()
+                            if (cropped != null) {
+                                onConfirmCropped(cropped.previewBitmap, cropped.jpegBytes)
+                            }
+                        } finally {
+                            isCompressing = false
+                        }
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = ColorOsGreen)
             ) {
-                Text("Use photo", color = ColorOsWhite)
+                Text(if (isCompressing) "Saving..." else "Use photo", color = ColorOsWhite)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                enabled = !isCompressing,
+                onClick = onDismiss
+            ) {
                 Text("Cancel", color = textSecondary)
             }
         }
     )
-}
-
-private fun renderCroppedContactBitmap(
-    source: Bitmap,
-    zoom: Float,
-    panX: Float,
-    panY: Float,
-    outputSize: Int
-): Bitmap {
-    val result = Bitmap.createBitmap(outputSize, outputSize, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(result)
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-    val srcW = source.width.toFloat().coerceAtLeast(1f)
-    val srcH = source.height.toFloat().coerceAtLeast(1f)
-    val baseScale = max(outputSize / srcW, outputSize / srcH) * zoom
-
-    val scaledW = srcW * baseScale
-    val scaledH = srcH * baseScale
-    val translateX = (outputSize - scaledW) / 2f + (panX / 200f) * outputSize
-    val translateY = (outputSize - scaledH) / 2f + (panY / 200f) * outputSize
-
-    val matrix = Matrix().apply {
-        postScale(baseScale, baseScale)
-        postTranslate(translateX, translateY)
-    }
-    canvas.drawBitmap(source, matrix, paint)
-    return result
 }
 
 @Composable

@@ -53,6 +53,7 @@ import com.example.model.OngoingButtonVisualStyle
 import com.example.model.PersonalizationCategory
 import com.example.model.PersonalizationConfig
 import com.example.model.WaveformAccentStyle
+import com.example.ui.components.DialpadCallButtonVisual
 import com.example.ui.theme.ColorOsGreen
 import com.example.ui.theme.ColorOsRed
 import com.example.ui.theme.resolveComposeFontFamily
@@ -313,20 +314,15 @@ private fun DialerMiniPreview(
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
-        Box(
+        DialpadCallButtonVisual(
+            style = config.homeDialer.callButtonStyle,
+            config = config,
             modifier = Modifier
-                .size(width = 72.dp, height = 36.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(if (config.useCustomColors) accent else ColorOsGreen),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Call,
-                contentDescription = "Preview Call Button",
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-        }
+                .size(width = 76.dp, height = 40.dp)
+                .testTag("live_preview_call_button"),
+            iconSize = 19.dp,
+            contentDescription = "Preview Call Button"
+        )
     }
 }
 

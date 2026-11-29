@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -61,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,21 +77,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppThemeMode
 import com.example.model.BlockedNumberEntry
+import com.example.model.ContactItem
 import com.example.model.DeletedContactEntry
 import com.example.model.DuplicateContactGroup
+import com.example.model.OutgoingSimPreference
+import com.example.model.OutgoingSimPreferenceMode
 import com.example.model.RingtoneOption
 import com.example.model.SimAccountInfo
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import com.example.data.CallScreenWallpaperManager
-import com.example.telecom.AiAssistantStatus
-import com.example.telecom.AiCallAssistantManager
 import com.example.telecom.CallRecordingManager
+import com.example.telecom.CallSettingsController
+import com.example.telecom.DualSimManager
+import com.example.telecom.IncomingCallPermissionHelper
+import com.example.telecom.IncomingCallPermissionStatus
 import com.example.ui.components.CallScreenBackgroundSettingsScreen
-import com.example.ui.components.LiveAiCallAssistantPanel
 import com.example.ui.theme.ColorOsGreen
 import com.example.ui.theme.ColorOsRed
 import com.example.ui.theme.ColorOsWhite
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -130,59 +139,58 @@ fun SettingsScreen(
     onManualSyncContacts: () -> Unit,
     onRequestPermissionsAndRole: () -> Unit,
     onOpenPersonalizationStudio: () -> Unit = {},
+    speedDialCount: Int = 0,
+    onOpenSpeedDial: () -> Unit = {},
+    contacts: List<ContactItem> = emptyList(),
+    incomingCallPermissionStatus: IncomingCallPermissionStatus = IncomingCallPermissionStatus(),
+    onOpenNotificationSettings: (() -> Unit)? = null,
+    onOpenFullScreenIntentSettings: (() -> Unit)? = null,
+    outgoingSimPreference: OutgoingSimPreference = OutgoingSimPreference(),
+    onSelectDefaultSimPreference: (OutgoingSimPreferenceMode, SimAccountInfo?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("color_dialer_prefs_v1", Context.MODE_PRIVATE) }
+    val coroutineScope = rememberCoroutineScope()
 
-    var edgeLightingEnabled by remember {
-        mutableStateOf(prefs.getBoolean("pref_edge_lighting", false))
-    }
-    var powerButtonEndsCall by remember {
-        mutableStateOf(prefs.getBoolean("pref_power_ends_call", false))
-    }
-    var vibrateWhenAnswered by remember {
-        mutableStateOf(prefs.getBoolean("pref_vibrate_answered", true))
-    }
-    var lightingColorLabel by remember {
-        mutableStateOf(prefs.getString("pref_lighting_color", "OPPO Emerald Green") ?: "OPPO Emerald Green")
-    }
-
-    val speedDialMap = remember {
-        mutableStateMapOf<Int, String>().apply {
-            for (digit in 2..9) {
-                val saved = prefs.getString("pref_speed_dial_$digit", "").orEmpty()
-                if (saved.isNotBlank()) put(digit, saved)
-            }
-        }
-    }
+    val initialBehavior = remember { CallSettingsController.getCachedBehaviorSettings() }
+    var edgeLightingEnabled by remember { mutableStateOf(initialBehavior.edgeLightingEnabled) }
+    var vibrateOnAnswer by remember { mutableStateOf(initialBehavior.vibrateOnAnswer) }
+    var vibrateOnEnd by remember { mutableStateOf(initialBehavior.vibrateOnEnd) }
+    var lightingColorLabel by remember { mutableStateOf(initialBehavior.edgeLightingColorLabel) }
+    val behaviorMutationVersion = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    val ringtonePreviewVersion = remember { java.util.concurrent.atomic.AtomicInteger(0) }
 
     var showThemeDialog by remember { mutableStateOf(false) }
     var showRingtoneDialog by remember { mutableStateOf(false) }
     var showBackupConfirmDialog by remember { mutableStateOf(false) }
-    var showSpeedDialDialog by remember { mutableStateOf(false) }
     var showAnswerEndDialog by remember { mutableStateOf(false) }
+    var showDefaultSimDialog by remember { mutableStateOf(false) }
     var showCallRecordingScreen by rememberSaveable { mutableStateOf(false) }
     var showCallWallpaperScreen by rememberSaveable { mutableStateOf(false) }
-    var showAiAssistantSettingsDialog by rememberSaveable { mutableStateOf(false) }
-    var aiInstructionSetting by rememberSaveable {
-        mutableStateOf(AiCallAssistantManager.loadSavedInstruction(context))
-    }
     var showOperatorSettingsDialog by remember { mutableStateOf(false) }
     var showMoreSettingsDialog by remember { mutableStateOf(false) }
     var showLightingSettingsDialog by remember { mutableStateOf(false) }
     var activePreviewRingtone by remember { mutableStateOf<Ringtone?>(null) }
 
     LaunchedEffect(context) {
-        CallScreenWallpaperManager.ensureInitialized(context)
+        val versionBeforeLoad = behaviorMutationVersion.get()
+        val loadedBehavior = CallSettingsController.loadBehaviorSettingsAsync(context)
+        if (behaviorMutationVersion.get() == versionBeforeLoad) {
+            edgeLightingEnabled = loadedBehavior.edgeLightingEnabled
+            vibrateOnAnswer = loadedBehavior.vibrateOnAnswer
+            vibrateOnEnd = loadedBehavior.vibrateOnEnd
+            lightingColorLabel = loadedBehavior.edgeLightingColorLabel
+        }
+        CallScreenWallpaperManager.ensureInitializedAsync(context)
     }
     val appliedCallWallpaper by CallScreenWallpaperManager.appliedConfig.collectAsState()
 
-    BackHandler(enabled = !showAiAssistantSettingsDialog) { onBack() }
+    BackHandler { onBack() }
 
     if (showCallRecordingScreen) {
         CallRecordingSettingsScreen(
             onBack = { showCallRecordingScreen = false },
+            contacts = contacts,
             modifier = modifier
         )
         return
@@ -211,7 +219,23 @@ fun SettingsScreen(
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     val dividerColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
 
-    val sim1Label = simAccounts.firstOrNull()?.let { "SIM 1 · ${it.carrierName}" } ?: "SIM 1 (Primary)"
+    val sim1Account = remember(simAccounts) { DualSimManager.findSimForSlot(simAccounts, 1) }
+    val sim2Account = remember(simAccounts) { DualSimManager.findSimForSlot(simAccounts, 2) }
+    val defaultSimSummary = remember(outgoingSimPreference, simAccounts) {
+        DualSimManager.formatPreferenceSummary(outgoingSimPreference, simAccounts)
+    }
+    val isSelectedSimUnavailable = remember(outgoingSimPreference, simAccounts) {
+        (outgoingSimPreference.mode == OutgoingSimPreferenceMode.SIM_1 ||
+            outgoingSimPreference.mode == OutgoingSimPreferenceMode.SIM_2) &&
+            DualSimManager.findPreferredSim(outgoingSimPreference, simAccounts) == null
+    }
+    val activeSimSummaryLabel = remember(simAccounts) {
+        if (simAccounts.isEmpty()) {
+            "No active SIM detected"
+        } else {
+            simAccounts.joinToString(" · ") { it.shortBadgeLabel }
+        }
+    }
     val lastSyncFormatted = remember(lastBackupTimestamp) {
         if (lastBackupTimestamp <= 0L) {
             "Manual only · Never synced"
@@ -323,15 +347,37 @@ fun SettingsScreen(
                 }
             }
 
-            // Card 1: Speed dial & Answer/End calls (matches IMG-20261107-WA0021)
+            // Card 1: Default SIM, Speed dial & Answer/End calls
             item(key = "card_speed_answer") {
                 ColorOsSettingsCard(cardBg = cardBg) {
                     ColorOsSettingsSimpleRow(
+                        title = "Default SIM for outgoing calls",
+                        subtitle = defaultSimSummary,
+                        textPrimary = textPrimary,
+                        textSecondary = if (isSelectedSimUnavailable) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            textSecondary
+                        },
+                        onClick = { showDefaultSimDialog = true },
+                        testTag = "settings_default_sim_row"
+                    )
+                    HorizontalDivider(
+                        color = dividerColor,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(horizontal = 18.dp)
+                    )
+                    ColorOsSettingsSimpleRow(
                         title = "Speed dial",
-                        subtitle = if (speedDialMap.isEmpty()) null else "${speedDialMap.size} key(s) configured",
+                        subtitle = if (speedDialCount > 0) {
+                            "$speedDialCount of 9 keys assigned (1–9)"
+                        } else {
+                            "Assign contacts to dialpad keys 1–9"
+                        },
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
-                        onClick = { showSpeedDialDialog = true }
+                        onClick = onOpenSpeedDial,
+                        testTag = "settings_speed_dial_row"
                     )
                     HorizontalDivider(
                         color = dividerColor,
@@ -343,12 +389,13 @@ fun SettingsScreen(
                         subtitle = null,
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
-                        onClick = { showAnswerEndDialog = true }
+                        onClick = { showAnswerEndDialog = true },
+                        testTag = "settings_answer_end_row"
                     )
                 }
             }
 
-            // Card 2: Call recording, AI Call Assistant (Gujarati), & Block & filter
+            // Card 2: Call recording & Block & filter
             item(key = "card_record_block") {
                 ColorOsSettingsCard(cardBg = cardBg) {
                     ColorOsSettingsSimpleRow(
@@ -358,19 +405,6 @@ fun SettingsScreen(
                         textSecondary = textSecondary,
                         onClick = { showCallRecordingScreen = true },
                         testTag = "settings_call_recording_row"
-                    )
-                    HorizontalDivider(
-                        color = dividerColor,
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(horizontal = 18.dp)
-                    )
-                    ColorOsSettingsSimpleRow(
-                        title = "AI Call Assistant (ગુજરાતી)",
-                        subtitle = aiInstructionSetting,
-                        textPrimary = textPrimary,
-                        textSecondary = textSecondary,
-                        onClick = { showAiAssistantSettingsDialog = true },
-                        testTag = "settings_ai_assistant_row"
                     )
                     HorizontalDivider(
                         color = dividerColor,
@@ -393,10 +427,11 @@ fun SettingsScreen(
                 ColorOsSettingsCard(cardBg = cardBg) {
                     ColorOsSettingsSimpleRow(
                         title = "Operator-related settings",
-                        subtitle = sim1Label,
+                        subtitle = activeSimSummaryLabel,
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
-                        onClick = { showOperatorSettingsDialog = true }
+                        onClick = { showOperatorSettingsDialog = true },
+                        testTag = "settings_operator_row"
                     )
                     HorizontalDivider(
                         color = dividerColor,
@@ -413,7 +448,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Card 4: Edge lighting for incoming calls & Lighting settings (matches IMG-20261107-WA0021)
+            // Card 4: In-app incoming call edge lighting & color
             item(key = "card_edge_lighting") {
                 ColorOsSettingsCard(cardBg = cardBg) {
                     Row(
@@ -422,21 +457,21 @@ fun SettingsScreen(
                             .clickable {
                                 val next = !edgeLightingEnabled
                                 edgeLightingEnabled = next
-                                prefs.edit().putBoolean("pref_edge_lighting", next).apply()
+                                CallSettingsController.setEdgeLightingEnabled(context, next)
                             }
                             .padding(horizontal = 18.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Edge lighting for incoming calls",
+                                text = "Incoming call edge glow",
                                 color = textPrimary,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Normal
                             )
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = "When the screen is facing up, the edges of the screen will light up for incoming calls.",
+                                text = CallSettingsController.edgeLightingDescription(),
                                 color = textSecondary,
                                 fontSize = 12.5.sp,
                                 lineHeight = 17.sp
@@ -446,13 +481,17 @@ fun SettingsScreen(
                         Switch(
                             checked = edgeLightingEnabled,
                             onCheckedChange = { next ->
+                                behaviorMutationVersion.incrementAndGet()
                                 edgeLightingEnabled = next
-                                prefs.edit().putBoolean("pref_edge_lighting", next).apply()
+                                coroutineScope.launch {
+                                    CallSettingsController.setEdgeLightingEnabledAsync(context, next)
+                                }
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = ColorOsWhite,
                                 checkedTrackColor = ColorOsGreen
-                            )
+                            ),
+                            modifier = Modifier.testTag("settings_edge_lighting_switch")
                         )
                     }
                     HorizontalDivider(
@@ -461,11 +500,17 @@ fun SettingsScreen(
                         modifier = Modifier.padding(horizontal = 18.dp)
                     )
                     ColorOsSettingsSimpleRow(
-                        title = "Lighting settings",
-                        subtitle = lightingColorLabel,
-                        textPrimary = textPrimary,
+                        title = "Edge glow color",
+                        subtitle = if (edgeLightingEnabled) {
+                            lightingColorLabel
+                        } else {
+                            "$lightingColorLabel · Enable edge glow to use"
+                        },
+                        textPrimary = if (edgeLightingEnabled) textPrimary else textSecondary,
                         textSecondary = textSecondary,
-                        onClick = { showLightingSettingsDialog = true }
+                        onClick = { showLightingSettingsDialog = true },
+                        enabled = edgeLightingEnabled,
+                        testTag = "settings_lighting_color_row"
                     )
                 }
             }
@@ -500,8 +545,8 @@ fun SettingsScreen(
                         modifier = Modifier.padding(horizontal = 18.dp)
                     )
                     ColorOsSettingsSimpleRow(
-                        title = "Phone ringtone (SIM 1)",
-                        subtitle = "$selectedRingtoneTitle · Tap to select & preview",
+                        title = "Phone ringtone",
+                        subtitle = "$selectedRingtoneTitle · Applies to incoming alerts (respects DND & system sound)",
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         onClick = { showRingtoneDialog = true },
@@ -526,7 +571,7 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.Normal
                             )
                             Text(
-                                text = "Haptic vibration during incoming SIM 1 calls",
+                                text = "Vibrate on incoming calls (respects Silent mode & DND)",
                                 color = textSecondary,
                                 fontSize = 12.5.sp
                             )
@@ -548,21 +593,59 @@ fun SettingsScreen(
                     )
                     ColorOsSettingsSimpleRow(
                         title = "Notification preferences",
-                        subtitle = "Manage incoming call & missed call alerts",
+                        subtitle = if (incomingCallPermissionStatus.requiresNotificationRecovery) {
+                            IncomingCallPermissionHelper.notificationDisabledRecoveryMessage(
+                                incomingCallPermissionStatus
+                            )
+                        } else {
+                            "Manage incoming call & missed call alerts"
+                        },
                         textPrimary = textPrimary,
-                        textSecondary = textSecondary,
+                        textSecondary = if (incomingCallPermissionStatus.requiresNotificationRecovery) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            textSecondary
+                        },
                         onClick = {
-                            try {
-                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(intent)
-                            } catch (_: Exception) {
+                            if (onOpenNotificationSettings != null) {
+                                onOpenNotificationSettings()
+                            } else {
+                                IncomingCallPermissionHelper.openAppNotificationSettings(context)
                             }
                         },
                         testTag = "settings_notifications_row"
                     )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                        incomingCallPermissionStatus.requiresFullScreenIntentRecovery
+                    ) {
+                        HorizontalDivider(
+                            color = dividerColor,
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(horizontal = 18.dp)
+                        )
+                        ColorOsSettingsSimpleRow(
+                            title = "Full-screen incoming calls",
+                            subtitle = if (incomingCallPermissionStatus.canUseFullScreenIntent) {
+                                "Allowed · Incoming calls can appear over the lock screen"
+                            } else {
+                                IncomingCallPermissionHelper.fullScreenIntentDeniedRecoveryMessage()
+                            },
+                            textPrimary = textPrimary,
+                            textSecondary = if (!incomingCallPermissionStatus.canUseFullScreenIntent) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                textSecondary
+                            },
+                            onClick = {
+                                if (onOpenFullScreenIntentSettings != null) {
+                                    onOpenFullScreenIntentSettings()
+                                } else {
+                                    IncomingCallPermissionHelper.openFullScreenIntentSettings(context)
+                                }
+                            },
+                            testTag = "settings_fullscreen_intent_row"
+                        )
+                    }
                 }
             }
 
@@ -658,11 +741,12 @@ fun SettingsScreen(
                     )
                     ColorOsSettingsSimpleRow(
                         title = "App information",
-                        subtitle = "Phone · OPPO ColorOS 16 Design · Motorola G57 Power (Android 17)",
+                        subtitle = "HET Dialer · Native Android Phone & Dialer",
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         onClick = {},
-                        showChevron = false
+                        showChevron = false,
+                        testTag = "settings_app_info_row"
                     )
                 }
             }
@@ -702,86 +786,6 @@ fun SettingsScreen(
         }
     }
 
-    // Speed Dial Configuration Dialog
-    if (showSpeedDialDialog) {
-        var selectedDigit by remember { mutableStateOf(2) }
-        var assignedNumber by remember(selectedDigit) {
-            mutableStateOf(speedDialMap[selectedDigit].orEmpty())
-        }
-        AlertDialog(
-            onDismissRequest = { showSpeedDialDialog = false },
-            containerColor = cardBg,
-            shape = RoundedCornerShape(22.dp),
-            title = { Text("Speed dial (Keys 2–9)", color = textPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Assign a quick-dial phone number to numeric keys 2 through 9.",
-                        color = textSecondary,
-                        fontSize = 13.sp
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        (2..9).forEach { d ->
-                            val isSel = d == selectedDigit
-                            Surface(
-                                color = if (isSel) ColorOsGreen else pageBg,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clickable {
-                                        selectedDigit = d
-                                        assignedNumber = speedDialMap[d].orEmpty()
-                                    }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = d.toString(),
-                                        color = if (isSel) ColorOsWhite else textPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = assignedNumber,
-                        onValueChange = { assignedNumber = it },
-                        label = { Text("Phone number for key $selectedDigit") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val trimmed = assignedNumber.trim()
-                        if (trimmed.isEmpty()) {
-                            speedDialMap.remove(selectedDigit)
-                            prefs.edit().remove("pref_speed_dial_$selectedDigit").apply()
-                        } else {
-                            speedDialMap[selectedDigit] = trimmed
-                            prefs.edit().putString("pref_speed_dial_$selectedDigit", trimmed).apply()
-                        }
-                        showSpeedDialDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = ColorOsGreen)
-                ) {
-                    Text("Save", color = ColorOsWhite)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSpeedDialDialog = false }) {
-                    Text("Close", color = textSecondary)
-                }
-            }
-        )
-    }
-
     // Answer/End Calls Settings Dialog
     if (showAnswerEndDialog) {
         AlertDialog(
@@ -796,19 +800,77 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Press Power button to end calls", color = textPrimary, fontSize = 15.sp)
-                            Text("Quickly end active calls when screen is on", color = textSecondary, fontSize = 12.sp)
+                            Text(
+                                text = "Press Power button to end calls",
+                                color = textSecondary,
+                                fontSize = 15.sp
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = CallSettingsController.powerButtonUnsupportedExplanation(),
+                                color = textSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Switch(
-                            checked = powerButtonEndsCall,
-                            onCheckedChange = {
-                                powerButtonEndsCall = it
-                                prefs.edit().putBoolean("pref_power_ends_call", it).apply()
+                            checked = false,
+                            onCheckedChange = {},
+                            enabled = CallSettingsController.isPowerButtonEndCallSupported(),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = ColorOsWhite,
+                                checkedTrackColor = ColorOsGreen
+                            ),
+                            modifier = Modifier.testTag("settings_power_button_disabled_switch")
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            CallSettingsController.openSystemAccessibilitySettings(context)
+                        },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("settings_open_accessibility_btn")
+                    ) {
+                        Text(
+                            text = "Open Android Accessibility settings",
+                            color = ColorOsGreen,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    HorizontalDivider(color = dividerColor, thickness = 0.5.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Vibrate when call is answered",
+                                color = textPrimary,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = "Short haptic pulse when an incoming or outgoing call connects",
+                                color = textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = vibrateOnAnswer,
+                            onCheckedChange = { enabled ->
+                                behaviorMutationVersion.incrementAndGet()
+                                vibrateOnAnswer = enabled
+                                coroutineScope.launch {
+                                    CallSettingsController.setVibrateOnAnswerEnabledAsync(context, enabled)
+                                }
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = ColorOsWhite,
                                 checkedTrackColor = ColorOsGreen
-                            )
+                            ),
+                            modifier = Modifier.testTag("settings_vibrate_on_answer_switch")
                         )
                     }
                     Row(
@@ -816,19 +878,32 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Vibrate when call is answered or ended", color = textPrimary, fontSize = 15.sp)
-                            Text("Subtle haptic feedback when connected", color = textSecondary, fontSize = 12.sp)
+                            Text(
+                                text = "Vibrate when call ends",
+                                color = textPrimary,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = "Short haptic pulse when a call disconnects",
+                                color = textSecondary,
+                                fontSize = 12.sp
+                            )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Switch(
-                            checked = vibrateWhenAnswered,
-                            onCheckedChange = {
-                                vibrateWhenAnswered = it
-                                prefs.edit().putBoolean("pref_vibrate_answered", it).apply()
+                            checked = vibrateOnEnd,
+                            onCheckedChange = { enabled ->
+                                behaviorMutationVersion.incrementAndGet()
+                                vibrateOnEnd = enabled
+                                coroutineScope.launch {
+                                    CallSettingsController.setVibrateOnEndEnabledAsync(context, enabled)
+                                }
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = ColorOsWhite,
                                 checkedTrackColor = ColorOsGreen
-                            )
+                            ),
+                            modifier = Modifier.testTag("settings_vibrate_on_end_switch")
                         )
                     }
                 }
@@ -836,6 +911,141 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showAnswerEndDialog = false }) {
                     Text("Done", color = ColorOsGreen)
+                }
+            }
+        )
+    }
+
+    // Default SIM for Outgoing Calls Dialog
+    if (showDefaultSimDialog) {
+        val systemDefaultSim = simAccounts.firstOrNull { it.isSystemDefaultOutgoing }
+        val showAskEveryTimeOption = simAccounts.size >= 2 ||
+            outgoingSimPreference.mode == OutgoingSimPreferenceMode.ASK_EVERY_TIME
+
+        AlertDialog(
+            onDismissRequest = { showDefaultSimDialog = false },
+            containerColor = cardBg,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.testTag("settings_default_sim_dialog"),
+            title = {
+                Text(
+                    text = "Default SIM for outgoing calls",
+                    color = textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (simAccounts.isEmpty()) {
+                        Text(
+                            text = "No active call-capable SIM detected on this device.",
+                            color = textSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .padding(bottom = 4.dp)
+                                .testTag("default_sim_no_sim_notice")
+                        )
+                    } else if (isSelectedSimUnavailable) {
+                        Text(
+                            text = "${outgoingSimPreference.mode.label} is currently unavailable. Choose an available SIM option below.",
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier
+                                .padding(bottom = 4.dp)
+                                .testTag("default_sim_unavailable_notice")
+                        )
+                    }
+
+                    // 1. System Default (always available)
+                    DefaultSimOptionRow(
+                        title = "System Default",
+                        subtitle = if (systemDefaultSim != null) {
+                            "Follow Android setting (${systemDefaultSim.shortBadgeLabel})"
+                        } else {
+                            "Use Android system default SIM"
+                        },
+                        selected = outgoingSimPreference.mode == OutgoingSimPreferenceMode.SYSTEM_DEFAULT,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        testTag = "default_sim_option_system_default",
+                        onClick = {
+                            onSelectDefaultSimPreference(OutgoingSimPreferenceMode.SYSTEM_DEFAULT, null)
+                            showDefaultSimDialog = false
+                        }
+                    )
+
+                    // 2. Ask Every Time (available when 2+ SIMs active or currently selected)
+                    if (showAskEveryTimeOption) {
+                        DefaultSimOptionRow(
+                            title = "Ask Every Time",
+                            subtitle = "Show SIM picker before placing each call",
+                            selected = outgoingSimPreference.mode == OutgoingSimPreferenceMode.ASK_EVERY_TIME,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            testTag = "default_sim_option_ask_every_time",
+                            onClick = {
+                                onSelectDefaultSimPreference(OutgoingSimPreferenceMode.ASK_EVERY_TIME, null)
+                                showDefaultSimDialog = false
+                            }
+                        )
+                    }
+
+                    // 3. SIM 1 (only shown when SIM 1 is active and call-capable)
+                    if (sim1Account != null) {
+                        val sim1Detail = buildList {
+                            if (sim1Account.carrierName.isNotBlank() &&
+                                !sim1Account.carrierName.equals(sim1Account.primaryDisplayName, ignoreCase = true)
+                            ) {
+                                add(sim1Account.carrierName)
+                            }
+                            sim1Account.phoneNumber?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        }.joinToString(" · ")
+                        DefaultSimOptionRow(
+                            title = "${sim1Account.slotDisplayLabel} · ${sim1Account.primaryDisplayName}",
+                            subtitle = sim1Detail.ifBlank { sim1Account.carrierName },
+                            selected = outgoingSimPreference.mode == OutgoingSimPreferenceMode.SIM_1,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            testTag = "default_sim_option_sim_1",
+                            onClick = {
+                                onSelectDefaultSimPreference(OutgoingSimPreferenceMode.SIM_1, sim1Account)
+                                showDefaultSimDialog = false
+                            }
+                        )
+                    }
+
+                    // 4. SIM 2 (only shown when SIM 2 is active and call-capable)
+                    if (sim2Account != null) {
+                        val sim2Detail = buildList {
+                            if (sim2Account.carrierName.isNotBlank() &&
+                                !sim2Account.carrierName.equals(sim2Account.primaryDisplayName, ignoreCase = true)
+                            ) {
+                                add(sim2Account.carrierName)
+                            }
+                            sim2Account.phoneNumber?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        }.joinToString(" · ")
+                        DefaultSimOptionRow(
+                            title = "${sim2Account.slotDisplayLabel} · ${sim2Account.primaryDisplayName}",
+                            subtitle = sim2Detail.ifBlank { sim2Account.carrierName },
+                            selected = outgoingSimPreference.mode == OutgoingSimPreferenceMode.SIM_2,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            testTag = "default_sim_option_sim_2",
+                            onClick = {
+                                onSelectDefaultSimPreference(OutgoingSimPreferenceMode.SIM_2, sim2Account)
+                                showDefaultSimDialog = false
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showDefaultSimDialog = false },
+                    modifier = Modifier.testTag("default_sim_dialog_close_btn")
+                ) {
+                    Text("Close", color = ColorOsGreen)
                 }
             }
         )
@@ -850,12 +1060,28 @@ fun SettingsScreen(
             title = { Text("Operator-related settings", color = textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Primary SIM: $sim1Label",
-                        color = textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    if (simAccounts.isEmpty()) {
+                        Text(
+                            text = "No active call-capable SIM detected.",
+                            color = textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    } else {
+                        simAccounts.forEach { sim ->
+                            val details = buildList {
+                                add(sim.slotDisplayLabel)
+                                if (sim.carrierName.isNotBlank()) add(sim.carrierName)
+                                sim.phoneNumber?.takeIf { it.isNotBlank() }?.let { add(it) }
+                            }.joinToString(" · ")
+                            Text(
+                                text = details,
+                                color = textPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                     Text(
                         text = "VoLTE HD voice calling, Call forwarding, Call waiting, and Caller ID are managed by your mobile carrier.",
                         color = textSecondary,
@@ -910,254 +1136,14 @@ fun SettingsScreen(
         )
     }
 
-    // Gujarati AI Call Assistant Default Instructions & Live Pipeline Diagnostic Dialog
-    if (showAiAssistantSettingsDialog) {
-        var draft by rememberSaveable(aiInstructionSetting) { mutableStateOf(aiInstructionSetting) }
-        val aiDiagnosticState by AiCallAssistantManager.uiState.collectAsState()
-        val dialogScrollState = rememberScrollState()
-
-        AlertDialog(
-            onDismissRequest = {
-                // Intentionally no-op: keep the test panel open across all SpeechRecognizer / TTS
-                // window focus events, outside touches, and state transitions.
-                // The dialog closes ONLY when the user explicitly taps Cancel or Save below.
-            },
-            properties = DialogProperties(
-                dismissOnBackPress = false,
-                dismissOnClickOutside = false,
-                usePlatformDefaultWidth = false
-            ),
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .padding(vertical = 16.dp)
-                .testTag("ai_assistant_settings_dialog"),
-            containerColor = cardBg,
-            shape = RoundedCornerShape(22.dp),
-            title = { Text("AI Call Assistant (ગુજરાતી)", color = textPrimary) },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(dialogScrollState),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "જ્યારે ચાલુ કૉલ દરમિયાન AI Call Assistant સક્રિય કરવામાં આવે ત્યારે તે ગુજરાતીમાં પોતાની ઓળખ આપશે, સામેની વ્યક્તિની સંમતિ માંગશે અને નીચે મુજબ તમારી સૂચના જણાવશે:",
-                        color = textSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
-                    )
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    // Prominent Continuous Gujarati Conversation Button (Normal Mode Multi-Turn Loop)
-                    Surface(
-                        color = ColorOsGreen,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                AiCallAssistantManager.startContinuousConversation(context, draft)
-                            }
-                            .testTag("settings_start_continuous_gujarati_conversation_btn")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = if (aiDiagnosticState.continuousConversation.isRunning) {
-                                    "સતત ગુજરાતી વાતચીત ચાલુ છે (${aiDiagnosticState.continuousConversation.stage.labelEnglish}) — ફરી શરૂ કરો"
-                                } else {
-                                    "સતત ગુજરાતી AI વાતચીત શરૂ કરો (Start Continuous Gujarati Conversation)"
-                                },
-                                color = ColorOsWhite,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Normal Mode (gu-IN): Speak Gujarati → AI Responds via TTS → Mic Auto-Restarts until Pause/Stop",
-                                color = ColorOsWhite.copy(alpha = 0.88f),
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            color = Color(0xFF0288D1).copy(alpha = 0.18f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    AiCallAssistantManager.startStandaloneNormalModeGujaratiMicTest(context)
-                                }
-                                .testTag("settings_normal_mode_gujarati_mic_test_btn")
-                        ) {
-                            Text(
-                                text = if (aiDiagnosticState.normalModeMicTest.isRunning) {
-                                    "1. નોર્મલ-મોડ માઇક ટેસ્ટ (ચાલુ...)"
-                                } else {
-                                    "1. નોર્મલ-મોડ ગુજરાતી માઇક ટેસ્ટ"
-                                },
-                                color = Color(0xFF0277BD),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                            )
-                        }
-
-                        Surface(
-                            color = ColorOsGreen.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    AiCallAssistantManager.startSession(context, draft)
-                                }
-                                .testTag("settings_test_ai_pipeline_btn")
-                        ) {
-                            Text(
-                                text = if (aiDiagnosticState.ttsAndMicTest.isRunning) {
-                                    "2. TTS + માઇક ટેસ્ટ (ચાલુ...)"
-                                } else {
-                                    "2. TTS + માઇક ટેસ્ટ"
-                                },
-                                color = ColorOsGreen,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                            )
-                        }
-                    }
-
-                    if (aiDiagnosticState.isActiveSession) {
-                        Surface(
-                            color = ColorOsRed.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    if (aiDiagnosticState.normalModeMicTest.isRunning) {
-                                        AiCallAssistantManager.stopStandaloneNormalModeGujaratiMicTest()
-                                    } else {
-                                        AiCallAssistantManager.stopSession()
-                                    }
-                                }
-                                .testTag("settings_stop_active_test_btn")
-                        ) {
-                            Text(
-                                text = "ચાલુ ટેસ્ટ / વાતચીત રોકો (Stop Active Session — Keep Result Open)",
-                                color = ColorOsRed,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
-                        }
-                    }
-
-                    // Always keep the test & diagnostic panel visible inside the Settings dialog
-                    // so final Gujarati transcripts, status stages, and error explanations never disappear.
-                    LiveAiCallAssistantPanel(
-                        aiState = aiDiagnosticState,
-                        onPauseOrResume = {
-                            if (aiDiagnosticState.status == AiAssistantStatus.PAUSED ||
-                                aiDiagnosticState.continuousConversation.stage == com.example.telecom.ContinuousConversationStage.PAUSED
-                            ) {
-                                AiCallAssistantManager.resumeSession()
-                            } else {
-                                AiCallAssistantManager.pauseSession()
-                            }
-                        },
-                        onRetryMic = {
-                            if (aiDiagnosticState.normalModeMicTest.stage != com.example.telecom.NormalModeMicTestStage.NOT_RUN &&
-                                !aiDiagnosticState.ttsAndMicTest.isRunning &&
-                                !aiDiagnosticState.continuousConversation.isRunning
-                            ) {
-                                AiCallAssistantManager.startStandaloneNormalModeGujaratiMicTest(context)
-                            } else {
-                                AiCallAssistantManager.retryListening()
-                            }
-                        },
-                        onStopAi = {
-                            if (aiDiagnosticState.normalModeMicTest.isRunning) {
-                                AiCallAssistantManager.stopStandaloneNormalModeGujaratiMicTest()
-                            } else {
-                                AiCallAssistantManager.stopSession()
-                            }
-                        },
-                        onSimulateCallerSpeech = { phrase ->
-                            AiCallAssistantManager.handleRecognizedCallerSpeech(phrase)
-                        },
-                        onSaveTranscriptToNotes = {}
-                    )
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (aiDiagnosticState.continuousConversation.isRunning) {
-                        TextButton(
-                            onClick = {
-                                AiCallAssistantManager.updateUserInstruction(context, draft)
-                                aiInstructionSetting = AiCallAssistantManager.loadSavedInstruction(context)
-                                showAiAssistantSettingsDialog = false
-                            },
-                            modifier = Modifier.testTag("settings_ai_dialog_minimise_btn")
-                        ) {
-                            Text("Minimise (ચાલુ રાખો)", color = Color(0xFF0288D1), fontWeight = FontWeight.Medium)
-                        }
-                    }
-                    TextButton(
-                        onClick = {
-                            if (aiDiagnosticState.isActiveSession) {
-                                AiCallAssistantManager.stopSession()
-                            }
-                            AiCallAssistantManager.updateUserInstruction(context, draft)
-                            aiInstructionSetting = AiCallAssistantManager.loadSavedInstruction(context)
-                            showAiAssistantSettingsDialog = false
-                        },
-                        modifier = Modifier.testTag("settings_ai_dialog_save_btn")
-                    ) {
-                        Text("Save", color = ColorOsGreen, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        if (aiDiagnosticState.isActiveSession) {
-                            AiCallAssistantManager.stopSession()
-                        }
-                        showAiAssistantSettingsDialog = false
-                    },
-                    modifier = Modifier.testTag("settings_ai_dialog_cancel_btn")
-                ) {
-                    Text("Cancel", color = textSecondary)
-                }
-            }
-        )
-    }
-
-    // Lighting Settings Dialog
+    // Edge Glow Color Dialog
     if (showLightingSettingsDialog) {
-        val colors = listOf("OPPO Emerald Green", "Ocean Blue", "Sunset Amber", "Royal Purple")
+        val colors = CallSettingsController.EDGE_LIGHTING_COLOR_OPTIONS
         AlertDialog(
             onDismissRequest = { showLightingSettingsDialog = false },
             containerColor = cardBg,
             shape = RoundedCornerShape(22.dp),
-            title = { Text("Lighting settings", color = textPrimary) },
+            title = { Text("Edge glow color", color = textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     colors.forEach { option ->
@@ -1167,8 +1153,11 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    behaviorMutationVersion.incrementAndGet()
                                     lightingColorLabel = option
-                                    prefs.edit().putString("pref_lighting_color", option).apply()
+                                    coroutineScope.launch {
+                                        CallSettingsController.setEdgeLightingColorLabelAsync(context, option)
+                                    }
                                     showLightingSettingsDialog = false
                                 }
                         ) {
@@ -1267,34 +1256,38 @@ fun SettingsScreen(
                 LazyColumn(modifier = Modifier.height(300.dp)) {
                     items(ringtones) { item ->
                         val isSelected = item.title == selectedRingtoneTitle
+                        val playRingtonePreview: (RingtoneOption) -> Unit = { selectedOption ->
+                            onSelectRingtone(selectedOption)
+                            val requestVersion = ringtonePreviewVersion.incrementAndGet()
+                            try {
+                                activePreviewRingtone?.stop()
+                            } catch (_: Throwable) {
+                            }
+                            val previewUri = CallSettingsController.parseValidRingtoneUriOrNull(selectedOption.uriString)
+                                ?: CallSettingsController.getSystemDefaultRingtoneUri()
+                            if (previewUri != null) {
+                                coroutineScope.launch {
+                                    val ringtone = CallSettingsController.loadRingtoneAsync(context, previewUri)
+                                    if (ringtonePreviewVersion.get() == requestVersion && showRingtoneDialog) {
+                                        activePreviewRingtone = ringtone
+                                        try {
+                                            ringtone?.play()
+                                        } catch (_: Throwable) {
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    onSelectRingtone(item)
-                                    try {
-                                        activePreviewRingtone?.stop()
-                                        val ringtone = RingtoneManager.getRingtone(context, Uri.parse(item.uriString))
-                                        activePreviewRingtone = ringtone
-                                        ringtone?.play()
-                                    } catch (_: Exception) {
-                                    }
-                                }
+                                .clickable { playRingtonePreview(item) }
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = isSelected,
-                                onClick = {
-                                    onSelectRingtone(item)
-                                    try {
-                                        activePreviewRingtone?.stop()
-                                        val ringtone = RingtoneManager.getRingtone(context, Uri.parse(item.uriString))
-                                        activePreviewRingtone = ringtone
-                                        ringtone?.play()
-                                    } catch (_: Exception) {
-                                    }
-                                },
+                                onClick = { playRingtonePreview(item) },
                                 colors = RadioButtonDefaults.colors(selectedColor = ColorOsGreen)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -1390,11 +1383,12 @@ private fun ColorOsSettingsSimpleRow(
     textSecondary: Color,
     onClick: () -> Unit,
     showChevron: Boolean = true,
+    enabled: Boolean = true,
     testTag: String? = null
 ) {
     val rowMod = Modifier
         .fillMaxWidth()
-        .clickable { onClick() }
+        .clickable(enabled = enabled) { onClick() }
         .padding(horizontal = 18.dp, vertical = 16.dp)
         .let { if (testTag != null) it.testTag(testTag) else it }
 
@@ -1881,3 +1875,47 @@ fun RecycleBinScreen(
         )
     }
 }
+
+@Composable
+private fun DefaultSimOptionRow(
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    textPrimary: Color,
+    textSecondary: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 8.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = onClick,
+            colors = RadioButtonDefaults.colors(selectedColor = ColorOsGreen)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = textPrimary,
+                fontSize = 15.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = textSecondary,
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+}
+

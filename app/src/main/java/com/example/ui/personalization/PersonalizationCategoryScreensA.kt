@@ -392,7 +392,7 @@ private fun CallButtonStyleSectionCard(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(
-                    text = if (selectedStyle == DialpadCallButtonStyle.DEVASHISH_PHOTO) {
+                    text = if (selectedStyle == DialpadCallButtonStyle.CLASSIC_PHONE) {
                         "SELECTED PREVIEW · DEFAULT"
                     } else {
                         "SELECTED PREVIEW"
@@ -488,7 +488,7 @@ private fun CallButtonStyleSectionCard(
                                     iconSize = 20.dp,
                                     contentDescription = null
                                 )
-                                if (style == DialpadCallButtonStyle.DEVASHISH_PHOTO) {
+                                if (style == DialpadCallButtonStyle.CLASSIC_PHONE) {
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
@@ -573,19 +573,19 @@ private fun CallButtonStyleSectionCard(
                     val currentApplied = PersonalizationManager.appliedConfig.value
                     val resetApplied = currentApplied.copy(
                         homeDialer = currentApplied.homeDialer.copy(
-                            callButtonStyle = DialpadCallButtonStyle.DEVASHISH_PHOTO
+                            callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE
                         )
                     )
                     PersonalizationManager.updateDraft {
                         it.copy(
                             homeDialer = it.homeDialer.copy(
-                                callButtonStyle = DialpadCallButtonStyle.DEVASHISH_PHOTO
+                                callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE
                             )
                         )
                     }
                     coroutineScope.launch {
                         PersonalizationManager.applyEverywhereAsync(context, resetApplied)
-                        onShowMessage("Call button reset to Devashish Photo")
+                        onShowMessage("Call button reset to Classic Phone")
                     }
                 },
                 modifier = Modifier

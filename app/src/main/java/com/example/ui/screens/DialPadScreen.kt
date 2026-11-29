@@ -14,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,10 +75,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -95,7 +98,6 @@ import com.example.R
 import com.example.data.PersonalizationManager
 import com.example.model.DialpadButtonVisualStyle
 import com.example.model.SpeedDialEntry
-import com.example.ui.components.DialpadCallButtonVisual
 import com.example.ui.components.OutlinedBackspaceIcon
 import com.example.ui.components.TenDotKeypadIcon
 import com.example.ui.components.VoicemailReelIcon
@@ -565,7 +567,7 @@ fun DialPadScreen(
                                         .height(callSlotHeight)
                                         .widthIn(min = callVisualWidth)
                                         .scale(callScaleAnim.value)
-                                        .clip(RoundedCornerShape(callVisualHeight / 2))
+                                        .clip(RoundedCornerShape(16.dp))
                                         .clickable(
                                             interactionSource = callInteraction,
                                             indication = callRipple,
@@ -592,12 +594,11 @@ fun DialPadScreen(
                                         .testTag("dialpad_call_button"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    DialpadCallButtonVisual(
-                                        style = personalization.homeDialer.callButtonStyle,
-                                        config = personalization,
-                                        modifier = Modifier.size(width = callVisualWidth, height = callVisualHeight),
-                                        iconSize = callIconSize,
-                                        contentDescription = callLabel
+                                    Image(
+                                        painter = painterResource(id = R.drawable.het_phone_call_button),
+                                        contentDescription = callLabel,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.height(callSlotHeight)
                                     )
                                 }
                             }

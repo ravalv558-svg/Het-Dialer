@@ -18,6 +18,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -94,11 +95,13 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -107,8 +110,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.PersonalizationManager
-import com.example.ui.components.DialpadCallButtonVisual
 import com.example.ui.components.rememberColorOsDialPadRipple
 import com.example.model.AppBackgroundStyle
 import com.example.model.CallDirection
@@ -1758,7 +1761,7 @@ private fun ColorOsDialPadSheet(
                                 .height(callPhotoHeight)
                                 .widthIn(min = callVisualWidth)
                                 .scale(callScaleAnim.value)
-                                .clip(RoundedCornerShape(callVisualHeight / 2))
+                                .clip(RoundedCornerShape(16.dp))
                                 .clickable(
                                     interactionSource = callInteraction,
                                     indication = callRipple
@@ -1780,12 +1783,11 @@ private fun ColorOsDialPadSheet(
                                 .testTag("dialpad_call_button"),
                             contentAlignment = Alignment.Center
                         ) {
-                            DialpadCallButtonVisual(
-                                style = personalization.homeDialer.callButtonStyle,
-                                config = personalization,
-                                modifier = Modifier.size(width = callVisualWidth, height = callVisualHeight),
-                                iconSize = callIconSize,
-                                contentDescription = "Call"
+                            Image(
+                                painter = painterResource(id = R.drawable.het_phone_call_button),
+                                contentDescription = "Call",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.height(callPhotoHeight)
                             )
                         }
                     }

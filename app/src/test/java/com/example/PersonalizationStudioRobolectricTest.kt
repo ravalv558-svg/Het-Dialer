@@ -382,8 +382,8 @@ class PersonalizationStudioRobolectricTest {
 
     @Test
     fun callButtonCustomizationOffersAllEightStylesAdFreePersistsAndResets() {
-        // Confirm developer photo drawable is completely removed
-        assertFalse(R.drawable::class.java.fields.any { it.name == "het_phone_call_button" })
+        // Confirm custom boy-with-handset call button drawable exists
+        assertTrue(R.drawable::class.java.fields.any { it.name == "het_phone_call_button" })
 
         // Confirm all 8 required styles exist
         assertEquals(

@@ -10,9 +10,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -90,6 +93,7 @@ import com.example.ui.screens.ContactDetailScreen
 import com.example.ui.screens.ContactsTabScreen
 import com.example.ui.screens.IncomingCallBannerCard
 import com.example.ui.screens.NewContactScreen
+import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.RecycleBinScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SpeedDialSettingsScreen
@@ -246,8 +250,9 @@ fun ColorDialerRoot(
     var isResolvingOutgoingCall by remember { mutableStateOf(false) }
 
     var hasCheckedStartupCallPermissions by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(uiState.isDefaultDialer, uiState.showFirstLaunchRoleDialog) {
+    LaunchedEffect(uiState.isDefaultDialer, uiState.showFirstLaunchRoleDialog, uiState.showOnboarding) {
         if (!hasCheckedStartupCallPermissions &&
+            !uiState.showOnboarding &&
             (uiState.isDefaultDialer || !uiState.showFirstLaunchRoleDialog)
         ) {
             hasCheckedStartupCallPermissions = true
@@ -330,6 +335,24 @@ fun ColorDialerRoot(
     ) { uri ->
         if (uri != null) {
             viewModel.importContactsFromVcfUri(uri)
+        }
+    }
+
+    // App Settings, Themes & Blocklist Backup (.json) Export SAF Launcher
+    val exportAppBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportAppBackupToUri(uri)
+        }
+    }
+
+    // App Settings, Themes & Blocklist Restore (.json) Import SAF Launcher
+    val importAppBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importAppBackupFromUri(uri)
         }
     }
 
@@ -760,6 +783,20 @@ fun ColorDialerRoot(
                         outgoingSimPreference = uiState.outgoingSimPreference,
                         onSelectDefaultSimPreference = { mode, sim ->
                             viewModel.selectDefaultSimPreference(mode, sim)
+                        },
+                        blockUnknownPrivateEnabled = uiState.blockUnknownPrivateEnabled,
+                        onToggleBlockUnknownPrivate = { enabled ->
+                            viewModel.toggleBlockUnknownPrivate(enabled)
+                        },
+                        lastAppBackupTimestamp = uiState.lastAppBackupTimestamp,
+                        onExportAppBackup = {
+                            exportAppBackupLauncher.launch("het_dialer_backup.json")
+                        },
+                        onImportAppBackup = {
+                            importAppBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
+                        onReplayOnboarding = {
+                            viewModel.openOnboardingGuide()
                         }
                     )
                 }
@@ -807,7 +844,13 @@ fun ColorDialerRoot(
                         blockedNumbers = uiState.blockedNumbers,
                         onBack = { viewModel.openSettingsScreen() },
                         onBlockNumber = { number, label -> viewModel.blockNumber(number, label) },
-                        onUnblockNumber = { number -> viewModel.unblockNumber(number) }
+                        onUnblockNumber = { number -> viewModel.unblockNumber(number) },
+                        callLogs = uiState.callLogs,
+                        contacts = uiState.contacts,
+                        blockUnknownPrivateEnabled = uiState.blockUnknownPrivateEnabled,
+                        onToggleBlockUnknownPrivate = { enabled ->
+                            viewModel.toggleBlockUnknownPrivate(enabled)
+                        }
                     )
                 }
 
@@ -895,7 +938,13 @@ fun ColorDialerRoot(
                                     onOpenNotificationSettings = { handleOpenNotificationSettings() },
                                     onOpenFullScreenIntentSettings = { handleOpenFullScreenIntentSettings() },
                                     simAccounts = uiState.simAccounts,
-                                    outgoingSimPreference = uiState.outgoingSimPreference
+                                    outgoingSimPreference = uiState.outgoingSimPreference,
+                                    pinnedFavorites = uiState.pinnedFavorites,
+                                    onPinFavoriteContact = { contact -> viewModel.pinFavoriteContact(contact) },
+                                    onPinFavoriteNumber = { name, number, photoUri, contactId ->
+                                        viewModel.pinFavoriteNumber(name, number, photoUri, contactId)
+                                    },
+                                    onUnpinFavorite = { fav -> viewModel.unpinFavorite(fav) }
                                 )
                             } else {
                                 ContactsTabScreen(
@@ -998,6 +1047,17 @@ fun ColorDialerRoot(
                 }
             }
         }
+
+        // First-launch 3-page Onboarding overlay (also replayable from Settings)
+        AnimatedVisibility(
+            visible = uiState.showOnboarding,
+            enter = fadeIn(animationSpec = tween(240)),
+            exit = fadeOut(animationSpec = tween(220))
+        ) {
+            OnboardingScreen(
+                onFinish = { viewModel.completeOnboarding() }
+            )
+        }
     }
 
     // Dual SIM Outgoing Call Picker Dialog
@@ -1020,8 +1080,8 @@ fun ColorDialerRoot(
         )
     }
 
-    // First-Launch Default Phone App Explanation & RoleManager Prompt
-    if (uiState.showFirstLaunchRoleDialog && !uiState.isDefaultDialer) {
+    // First-Launch Default Phone App Explanation & RoleManager Prompt (shown after Onboarding)
+    if (uiState.showFirstLaunchRoleDialog && !uiState.isDefaultDialer && !uiState.showOnboarding) {
         val cardBg = MaterialTheme.colorScheme.background
         val textPrimary = MaterialTheme.colorScheme.onBackground
         val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant

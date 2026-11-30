@@ -30,15 +30,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.RestoreFromTrash
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppThemeMode
 import com.example.model.BlockedNumberEntry
+import com.example.model.CallLogItem
 import com.example.model.ContactItem
 import com.example.model.DeletedContactEntry
 import com.example.model.DuplicateContactGroup
@@ -87,12 +95,15 @@ import com.example.model.SimAccountInfo
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import com.example.data.CallScreenWallpaperManager
+import com.example.telecom.BlockedNumberMatcher
 import com.example.telecom.CallRecordingManager
 import com.example.telecom.CallSettingsController
 import com.example.telecom.DualSimManager
 import com.example.telecom.IncomingCallPermissionHelper
 import com.example.telecom.IncomingCallPermissionStatus
 import com.example.ui.components.CallScreenBackgroundSettingsScreen
+import com.example.ui.components.ContactCircleAvatar
+import com.example.ui.components.DialerEmptyStateCard
 import com.example.ui.theme.ColorOsGreen
 import com.example.ui.theme.ColorOsRed
 import com.example.ui.theme.ColorOsWhite
@@ -147,6 +158,12 @@ fun SettingsScreen(
     onOpenFullScreenIntentSettings: (() -> Unit)? = null,
     outgoingSimPreference: OutgoingSimPreference = OutgoingSimPreference(),
     onSelectDefaultSimPreference: (OutgoingSimPreferenceMode, SimAccountInfo?) -> Unit = { _, _ -> },
+    blockUnknownPrivateEnabled: Boolean = false,
+    onToggleBlockUnknownPrivate: (Boolean) -> Unit = {},
+    lastAppBackupTimestamp: Long = 0L,
+    onExportAppBackup: () -> Unit = {},
+    onImportAppBackup: () -> Unit = {},
+    onReplayOnboarding: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -242,6 +259,14 @@ fun SettingsScreen(
         } else {
             val fmt = SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault())
             "Last manual sync: ${fmt.format(Date(lastBackupTimestamp))}"
+        }
+    }
+    val lastAppBackupFormatted = remember(lastAppBackupTimestamp) {
+        if (lastAppBackupTimestamp <= 0L) {
+            "Save settings, themes, favorites & blocklist to a local file"
+        } else {
+            val fmt = SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault())
+            "Last backup: ${fmt.format(Date(lastAppBackupTimestamp))}"
         }
     }
 
@@ -413,12 +438,54 @@ fun SettingsScreen(
                     )
                     ColorOsSettingsSimpleRow(
                         title = "Block & filter",
-                        subtitle = if (blockedCount > 0) "$blockedCount blocked number(s)" else null,
+                        subtitle = if (blockedCount > 0) {
+                            "$blockedCount blocked number${if (blockedCount == 1) "" else "s"} · Auto-reject active"
+                        } else {
+                            "Manage blocked numbers from call log, contacts, or manual entry"
+                        },
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         onClick = onOpenBlockedNumbers,
                         testTag = "settings_blocked_numbers_row"
                     )
+                    HorizontalDivider(
+                        color = dividerColor,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(horizontal = 18.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleBlockUnknownPrivate(!blockUnknownPrivateEnabled) }
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Block unknown & private numbers",
+                                color = textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Normal
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Automatically reject incoming calls with hidden or unavailable caller ID",
+                                color = textSecondary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = blockUnknownPrivateEnabled,
+                            onCheckedChange = onToggleBlockUnknownPrivate,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = ColorOsWhite,
+                                checkedTrackColor = ColorOsGreen
+                            ),
+                            modifier = Modifier.testTag("settings_block_unknown_switch")
+                        )
+                    }
                 }
             }
 
@@ -719,6 +786,33 @@ fun SettingsScreen(
                 }
             }
 
+            // Card 6B: App Backup & Restore (settings, themes, favorites & blocklist)
+            item(key = "card_app_backup_restore") {
+                ColorOsSettingsCard(cardBg = cardBg) {
+                    ColorOsSettingsSimpleRow(
+                        title = "Export app backup (.json)",
+                        subtitle = lastAppBackupFormatted,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        onClick = onExportAppBackup,
+                        testTag = "settings_export_app_backup_row"
+                    )
+                    HorizontalDivider(
+                        color = dividerColor,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(horizontal = 18.dp)
+                    )
+                    ColorOsSettingsSimpleRow(
+                        title = "Restore app backup (.json)",
+                        subtitle = "Import saved settings, theme choices, speed dial & blocklist",
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        onClick = onImportAppBackup,
+                        testTag = "settings_import_app_backup_row"
+                    )
+                }
+            }
+
             // Card 7: Permissions & App Info
             item(key = "card_permissions_info") {
                 ColorOsSettingsCard(cardBg = cardBg) {
@@ -740,8 +834,21 @@ fun SettingsScreen(
                         modifier = Modifier.padding(horizontal = 18.dp)
                     )
                     ColorOsSettingsSimpleRow(
+                        title = "Welcome guide",
+                        subtitle = "View the quick tour of themes, call blocking & favorites",
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        onClick = onReplayOnboarding,
+                        testTag = "settings_replay_onboarding_row"
+                    )
+                    HorizontalDivider(
+                        color = dividerColor,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(horizontal = 18.dp)
+                    )
+                    ColorOsSettingsSimpleRow(
                         title = "App information",
-                        subtitle = "HET Dialer · Native Android Phone & Dialer",
+                        subtitle = "HET Dialer v1.3.0 · Native Android Phone & Dialer",
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         onClick = {},
@@ -1437,19 +1544,59 @@ fun BlockedNumbersScreen(
     onBack: () -> Unit,
     onBlockNumber: (String, String) -> Unit,
     onUnblockNumber: (String) -> Unit,
+    callLogs: List<CallLogItem> = emptyList(),
+    contacts: List<ContactItem> = emptyList(),
+    blockUnknownPrivateEnabled: Boolean = false,
+    onToggleBlockUnknownPrivate: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
 
     var showAddBlockDialog by remember { mutableStateOf(false) }
+    var showCallLogPickerDialog by remember { mutableStateOf(false) }
+    var showContactsPickerDialog by remember { mutableStateOf(false) }
     var numberInput by remember { mutableStateOf("") }
     var labelInput by remember { mutableStateOf("") }
+    var pickerSearchQuery by remember { mutableStateOf("") }
 
     val pageBg = MaterialTheme.colorScheme.surfaceVariant
     val cardBg = MaterialTheme.colorScheme.surface
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     val dividerColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+
+    val blockedNormalizedSet = remember(blockedNumbers) {
+        blockedNumbers.map { BlockedNumberMatcher.canonicalStorageKey(it.number) }.toSet()
+    }
+
+    val recentBlockCandidates = remember(callLogs, blockedNormalizedSet) {
+        val seen = LinkedHashSet<String>()
+        callLogs.mapNotNull { log ->
+            val raw = log.number.trim()
+            if (raw.isBlank() || BlockedNumberMatcher.isUnavailableCallerId(raw)) {
+                null
+            } else {
+                val norm = BlockedNumberMatcher.canonicalStorageKey(raw)
+                if (norm.isBlank() || norm in blockedNormalizedSet || !seen.add(norm)) {
+                    null
+                } else {
+                    log
+                }
+            }
+        }
+    }
+
+    val contactBlockCandidates = remember(contacts, blockedNormalizedSet) {
+        contacts.mapNotNull { contact ->
+            val primary = contact.primaryPhone?.trim().orEmpty()
+            val norm = BlockedNumberMatcher.canonicalStorageKey(primary)
+            if (primary.isBlank() || norm.isBlank() || norm in blockedNormalizedSet) {
+                null
+            } else {
+                contact to primary
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -1477,12 +1624,21 @@ fun BlockedNumbersScreen(
                     )
                 }
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Blocked numbers",
-                    color = textPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Column {
+                    Text(
+                        text = "Call blocking",
+                        color = textPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (blockedNumbers.isNotEmpty()) {
+                        Text(
+                            text = "${blockedNumbers.size} blocked number${if (blockedNumbers.size == 1) "" else "s"}",
+                            color = textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
             }
 
             IconButton(
@@ -1501,42 +1657,143 @@ fun BlockedNumbersScreen(
             }
         }
 
+        // Unknown / Private Call Blocking Card
+        Surface(
+            color = cardBg,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleBlockUnknownPrivate(!blockUnknownPrivateEnabled) }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (blockUnknownPrivateEnabled) ColorOsRed.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = null,
+                        tint = if (blockUnknownPrivateEnabled) ColorOsRed else textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Block unknown & private calls",
+                        color = textPrimary,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Auto-reject hidden, restricted, or unavailable caller IDs",
+                        color = textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = blockUnknownPrivateEnabled,
+                    onCheckedChange = onToggleBlockUnknownPrivate,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = ColorOsWhite,
+                        checkedTrackColor = ColorOsGreen
+                    ),
+                    modifier = Modifier.testTag("blocked_screen_unknown_switch")
+                )
+            }
+        }
+
+        // 3-way Add-to-Blocklist Action Strip (Manual / Call Log / Contacts)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BlockQuickAddChip(
+                icon = Icons.Default.Keyboard,
+                label = "Manual",
+                cardBg = cardBg,
+                textPrimary = textPrimary,
+                accentColor = ColorOsRed,
+                onClick = {
+                    numberInput = ""
+                    labelInput = ""
+                    showAddBlockDialog = true
+                },
+                testTag = "add_blocked_manual_btn",
+                modifier = Modifier.weight(1f)
+            )
+            BlockQuickAddChip(
+                icon = Icons.Default.History,
+                label = "Call Log",
+                cardBg = cardBg,
+                textPrimary = textPrimary,
+                accentColor = Color(0xFF0A84FF),
+                onClick = {
+                    pickerSearchQuery = ""
+                    showCallLogPickerDialog = true
+                },
+                testTag = "add_blocked_from_log_btn",
+                modifier = Modifier.weight(1f)
+            )
+            BlockQuickAddChip(
+                icon = Icons.Default.Contacts,
+                label = "Contacts",
+                cardBg = cardBg,
+                textPrimary = textPrimary,
+                accentColor = ColorOsGreen,
+                onClick = {
+                    pickerSearchQuery = ""
+                    showContactsPickerDialog = true
+                },
+                testTag = "add_blocked_from_contacts_btn",
+                modifier = Modifier.weight(1f)
+            )
+        }
+
         Text(
-            text = "Calls and texts from numbers on this blocklist will be blocked automatically.",
+            text = "Calls from numbers on this blocklist are rejected automatically.",
             color = textSecondary,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+            fontSize = 12.5.sp,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
         )
 
         if (blockedNumbers.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .padding(32.dp),
+                    .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Default.Block,
-                        contentDescription = null,
-                        tint = textSecondary.copy(alpha = 0.5f),
-                        modifier = Modifier.size(52.dp)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "No blocked numbers",
-                        color = textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Tap + in the top right to block a phone number.",
-                        color = textSecondary,
-                        fontSize = 14.sp
-                    )
-                }
+                DialerEmptyStateCard(
+                    icon = Icons.Default.Shield,
+                    title = "No blocked numbers yet",
+                    subtitle = "Add unwanted callers manually, or pick directly from your Call Log or Contacts to reject their calls automatically.",
+                    accentColor = ColorOsRed,
+                    actionLabel = "Add Number",
+                    actionIcon = Icons.Default.Add,
+                    onActionClick = {
+                        numberInput = ""
+                        labelInput = ""
+                        showAddBlockDialog = true
+                    },
+                    testTag = "blocked_numbers_empty_state"
+                )
             }
         } else {
             LazyColumn(
@@ -1559,18 +1816,37 @@ fun BlockedNumbersScreen(
                                         .padding(horizontal = 18.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(ColorOsRed.copy(alpha = 0.12f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Block,
+                                            contentDescription = null,
+                                            tint = ColorOsRed,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = entry.number,
                                             color = textPrimary,
                                             fontSize = 16.sp,
-                                            fontWeight = FontWeight.Medium
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         if (entry.label.isNotBlank()) {
                                             Text(
                                                 text = entry.label,
                                                 color = textSecondary,
-                                                fontSize = 13.sp
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -1652,6 +1928,289 @@ fun BlockedNumbersScreen(
                 }
             }
         )
+    }
+
+    if (showCallLogPickerDialog) {
+        val filteredLogs = remember(recentBlockCandidates, pickerSearchQuery) {
+            val q = pickerSearchQuery.trim()
+            if (q.isBlank()) recentBlockCandidates
+            else recentBlockCandidates.filter {
+                it.displayTitle.contains(q, ignoreCase = true) ||
+                    it.number.contains(q, ignoreCase = true)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showCallLogPickerDialog = false },
+            containerColor = cardBg,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Block from Call Log",
+                    color = textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = pickerSearchQuery,
+                        onValueChange = { pickerSearchQuery = it },
+                        placeholder = { Text("Search recent callers") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = textSecondary
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("block_call_log_search_input")
+                    )
+                    if (filteredLogs.isEmpty()) {
+                        Text(
+                            text = if (recentBlockCandidates.isEmpty()) {
+                                "No unblocked recent numbers available in your call log."
+                            } else {
+                                "No matching recent calls."
+                            },
+                            color = textSecondary,
+                            fontSize = 13.5.sp,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                        ) {
+                            items(
+                                items = filteredLogs,
+                                key = { "block_log_${it.id}_${it.number}" }
+                            ) { log ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            val label = log.cachedName?.takeIf { it.isNotBlank() }.orEmpty()
+                                            onBlockNumber(log.number, label)
+                                            showCallLogPickerDialog = false
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ContactCircleAvatar(
+                                        name = log.displayTitle,
+                                        photoUri = log.photoUri,
+                                        size = 38.dp,
+                                        fontSize = 15.sp
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = log.displayTitle,
+                                            color = textPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = log.formattedNumber.ifBlank { log.number },
+                                            color = textSecondary,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "Block",
+                                        color = ColorOsRed,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCallLogPickerDialog = false }) {
+                    Text("Close", color = textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showContactsPickerDialog) {
+        val filteredContacts = remember(contactBlockCandidates, pickerSearchQuery) {
+            val q = pickerSearchQuery.trim()
+            if (q.isBlank()) contactBlockCandidates
+            else contactBlockCandidates.filter { (contact, phone) ->
+                contact.displayName.contains(q, ignoreCase = true) ||
+                    phone.contains(q, ignoreCase = true)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showContactsPickerDialog = false },
+            containerColor = cardBg,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Block from Contacts",
+                    color = textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = pickerSearchQuery,
+                        onValueChange = { pickerSearchQuery = it },
+                        placeholder = { Text("Search contacts") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = textSecondary
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("block_contacts_search_input")
+                    )
+                    if (filteredContacts.isEmpty()) {
+                        Text(
+                            text = if (contactBlockCandidates.isEmpty()) {
+                                "No unblocked contacts with phone numbers available."
+                            } else {
+                                "No matching contacts."
+                            },
+                            color = textSecondary,
+                            fontSize = 13.5.sp,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                        ) {
+                            items(
+                                items = filteredContacts,
+                                key = { (contact, phone) -> "block_contact_${contact.id}_$phone" }
+                            ) { (contact, phone) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            onBlockNumber(phone, contact.displayName)
+                                            showContactsPickerDialog = false
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ContactCircleAvatar(
+                                        name = contact.displayName,
+                                        photoUri = contact.photoUri,
+                                        size = 38.dp,
+                                        fontSize = 15.sp
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = contact.displayName,
+                                            color = textPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = phone,
+                                            color = textSecondary,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "Block",
+                                        color = ColorOsRed,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showContactsPickerDialog = false }) {
+                    Text("Close", color = textSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun BlockQuickAddChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    cardBg: Color,
+    textPrimary: Color,
+    accentColor: Color,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Text(
+                text = label,
+                color = textPrimary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

@@ -10,6 +10,7 @@ import android.provider.CallLog
 import android.provider.ContactsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.BackupRestoreManager
 import com.example.data.DialerRepository
 import com.example.data.PersonalizationManager
 import com.example.model.AppThemeMode
@@ -24,6 +25,7 @@ import com.example.model.OutgoingSimPreference
 import com.example.model.OutgoingSimPreferenceMode
 import com.example.model.PersonalizationCategory
 import com.example.model.PhoneNumberEntry
+import com.example.model.PinnedFavoriteEntry
 import com.example.model.RingtoneOption
 import com.example.model.SimAccountInfo
 import com.example.model.SpeedDialEntry
@@ -88,6 +90,10 @@ data class DialerUiState(
     val selectedRingtoneTitle: String = "System Default",
     val vibrationEnabled: Boolean = true,
     val lastBackupTimestamp: Long = 0L,
+    val lastAppBackupTimestamp: Long = 0L,
+    val blockUnknownPrivateEnabled: Boolean = false,
+    val pinnedFavorites: List<PinnedFavoriteEntry> = emptyList(),
+    val showOnboarding: Boolean = false,
     val hasContactsPermission: Boolean = false,
     val hasWriteContactsPermission: Boolean = false,
     val hasCallLogPermission: Boolean = false,
@@ -114,6 +120,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private val profilePrefVersion = AtomicLong(0L)
     private val sortOrderPrefVersion = AtomicLong(0L)
     private val simPrefVersion = AtomicLong(0L)
+    private val blockUnknownPrefVersion = AtomicLong(0L)
     private var observersRegistered = false
     private var refreshJob: Job? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -207,9 +214,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val startProfileVer = profilePrefVersion.get()
         val startSortOrderVer = sortOrderPrefVersion.get()
         val startSimPrefVer = simPrefVersion.get()
+        val startBlockUnknownVer = blockUnknownPrefVersion.get()
         refreshJob = viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 PersonalizationManager.ensureInitialized(appContext)
+                val hasCompletedOnboarding = repository.hasCompletedOnboarding()
                 val hasSeenRolePrompt = if (checkFirstLaunchPrompt) {
                     repository.hasSeenRolePrompt()
                 } else {
@@ -274,6 +283,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 val selectedRingtoneTitle = repository.getSelectedRingtoneTitle()
                 val vibrationEnabled = repository.isVibrationEnabled()
                 val lastBackupTimestamp = repository.getLastBackupTimestamp()
+                val lastAppBackupTimestamp = repository.getLastAppBackupTimestamp()
+                val blockUnknownPrivate = repository.isBlockUnknownPrivateEnabled()
                 val rawSpeedDial = repository.loadSpeedDialEntries()
                 val enrichedSpeedDial = rawSpeedDial.mapValues { (_, entry) ->
                     val matchedContact = entry.contactId?.let { contactsById[it] }
@@ -288,6 +299,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         entry
                     }
                 }
+                val mergedFavorites = buildMergedFavorites(
+                    localPinned = repository.loadPinnedFavorites(),
+                    contacts = contacts,
+                    contactsById = contactsById,
+                    contactsByPhone = contactsByPhone,
+                    speedDial = enrichedSpeedDial
+                )
 
                 val preferredSim = DualSimManager.findPreferredSim(outgoingSimPref, simAccounts)
                     ?: simAccounts.firstOrNull { it.isSystemDefaultOutgoing }
@@ -298,7 +316,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 _uiState.update { state ->
-                    val shouldShowPrompt = if (checkFirstLaunchPrompt && !state.isDefaultDialer && !hasSeenRolePrompt) {
+                    val shouldShowOnboarding = if (checkFirstLaunchPrompt && !hasCompletedOnboarding) {
+                        true
+                    } else {
+                        state.showOnboarding
+                    }
+                    val shouldShowPrompt = if (shouldShowOnboarding) {
+                        false
+                    } else if (checkFirstLaunchPrompt && !state.isDefaultDialer && !hasSeenRolePrompt) {
                         true
                     } else {
                         state.showFirstLaunchRoleDialog && !state.isDefaultDialer
@@ -321,6 +346,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         selectedRingtoneTitle = if (ringtonePrefVersion.get() == startRingtoneVer) selectedRingtoneTitle else state.selectedRingtoneTitle,
                         vibrationEnabled = if (vibrationPrefVersion.get() == startVibrationVer) vibrationEnabled else state.vibrationEnabled,
                         lastBackupTimestamp = lastBackupTimestamp,
+                        lastAppBackupTimestamp = lastAppBackupTimestamp,
+                        blockUnknownPrivateEnabled = if (blockUnknownPrefVersion.get() == startBlockUnknownVer) blockUnknownPrivate else state.blockUnknownPrivateEnabled,
+                        pinnedFavorites = mergedFavorites,
+                        showOnboarding = shouldShowOnboarding,
                         speedDialEntries = enrichedSpeedDial,
                         showFirstLaunchRoleDialog = shouldShowPrompt
                     )
@@ -1088,6 +1117,190 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         if (validNumbers.isEmpty()) return emptyList()
         return _uiState.value.callLogs.filter { log ->
             validNumbers.any { phone -> BlockedNumberMatcher.numbersMatch(log.number, phone) }
+        }
+    }
+
+    private fun buildMergedFavorites(
+        localPinned: List<PinnedFavoriteEntry>,
+        contacts: List<ContactItem>,
+        contactsById: Map<Long, ContactItem>,
+        contactsByPhone: Map<String, ContactItem>,
+        speedDial: Map<Int, SpeedDialEntry>
+    ): List<PinnedFavoriteEntry> {
+        val speedDialDigitByPhone = HashMap<String, Int>()
+        speedDial.forEach { (digit, entry) ->
+            val key = repository.normalizePhoneKey(entry.phoneNumber)
+            if (key.isNotEmpty() && !speedDialDigitByPhone.containsKey(key)) {
+                speedDialDigitByPhone[key] = digit
+            }
+        }
+        val merged = LinkedHashMap<String, PinnedFavoriteEntry>()
+
+        // 1. Locally pinned favorites (persisted even without WRITE_CONTACTS)
+        for (pin in localPinned) {
+            val phoneKey = repository.normalizePhoneKey(pin.phoneNumber).ifBlank { pin.id }
+            val matched = pin.contactId?.let { contactsById[it] } ?: contactsByPhone[phoneKey]
+            val resolvedEntry = pin.copy(
+                contactId = matched?.id ?: pin.contactId,
+                displayName = matched?.displayName?.ifBlank { pin.displayName } ?: pin.displayName,
+                photoUri = matched?.photoUri ?: pin.photoUri,
+                speedDialDigit = speedDialDigitByPhone[phoneKey],
+                isSystemStarred = matched?.isStarred == true
+            )
+            if (!merged.containsKey(phoneKey)) {
+                merged[phoneKey] = resolvedEntry
+            }
+        }
+
+        // 2. Android starred contacts
+        for (contact in contacts) {
+            if (!contact.isStarred) continue
+            val phone = contact.primaryPhone?.trim().orEmpty()
+            if (phone.isEmpty()) continue
+            val phoneKey = repository.normalizePhoneKey(phone).ifBlank { "contact_${contact.id}" }
+            if (!merged.containsKey(phoneKey)) {
+                merged[phoneKey] = PinnedFavoriteEntry(
+                    id = "contact_${contact.id}",
+                    contactId = contact.id,
+                    displayName = contact.displayName.ifBlank { phone },
+                    phoneNumber = phone,
+                    photoUri = contact.photoUri,
+                    speedDialDigit = speedDialDigitByPhone[phoneKey],
+                    isSystemStarred = true
+                )
+            }
+        }
+
+        return merged.values.toList()
+    }
+
+    fun toggleBlockUnknownPrivate(enabled: Boolean) {
+        blockUnknownPrefVersion.incrementAndGet()
+        _uiState.update {
+            it.copy(
+                blockUnknownPrivateEnabled = enabled,
+                snackbarMessage = if (enabled) {
+                    "Unknown & private numbers will be auto-rejected"
+                } else {
+                    "Unknown & private number blocking turned off"
+                }
+            )
+        }
+        viewModelScope.launch(preferenceIoDispatcher) {
+            repository.setBlockUnknownPrivateEnabled(enabled)
+        }
+    }
+
+    fun pinFavoriteContact(contact: ContactItem) {
+        val phone = contact.primaryPhone?.trim().orEmpty()
+        if (phone.isBlank()) {
+            showMessage("This contact has no phone number to pin")
+            return
+        }
+        val entry = PinnedFavoriteEntry(
+            id = "contact_${contact.id}",
+            contactId = contact.id,
+            displayName = contact.displayName.ifBlank { phone },
+            phoneNumber = phone,
+            photoUri = contact.photoUri
+        )
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.pinFavoriteEntry(entry)
+                if (!contact.isStarred && repository.hasPermission(Manifest.permission.WRITE_CONTACTS)) {
+                    repository.toggleFavorite(contact.id, true)
+                }
+            }
+            showMessage("Pinned ${entry.displayName} to Favorites")
+            refreshAllData()
+        }
+    }
+
+    fun pinFavoriteNumber(displayName: String, phoneNumber: String, photoUri: String? = null, contactId: Long? = null) {
+        val cleanPhone = phoneNumber.trim()
+        if (cleanPhone.isBlank()) return
+        val cleanName = displayName.trim().ifBlank { cleanPhone }
+        val entry = PinnedFavoriteEntry(
+            id = contactId?.let { "contact_$it" } ?: "num_${repository.normalizePhoneKey(cleanPhone).ifBlank { cleanPhone }}",
+            contactId = contactId,
+            displayName = cleanName,
+            phoneNumber = cleanPhone,
+            photoUri = photoUri
+        )
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.pinFavoriteEntry(entry)
+            }
+            showMessage("Pinned $cleanName to Favorites")
+            refreshAllData()
+        }
+    }
+
+    fun unpinFavorite(entry: PinnedFavoriteEntry) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.unpinFavoriteEntry(entry.id)
+                repository.unpinFavoriteEntry(entry.phoneNumber)
+                val cid = entry.contactId
+                if (entry.isSystemStarred && cid != null && repository.hasPermission(Manifest.permission.WRITE_CONTACTS)) {
+                    repository.toggleFavorite(cid, false)
+                }
+            }
+            showMessage("Removed ${entry.displayName} from Favorites")
+            refreshAllData()
+        }
+    }
+
+    fun completeOnboarding() {
+        _uiState.update { it.copy(showOnboarding = false) }
+        viewModelScope.launch(preferenceIoDispatcher) {
+            repository.markOnboardingCompleted()
+            val seenRolePrompt = repository.hasSeenRolePrompt()
+            if (!seenRolePrompt && !_uiState.value.isDefaultDialer) {
+                _uiState.update { it.copy(showFirstLaunchRoleDialog = true) }
+            }
+        }
+    }
+
+    fun openOnboardingGuide() {
+        _uiState.update {
+            it.copy(
+                subScreen = DialerSubScreen.None,
+                showOnboarding = true
+            )
+        }
+    }
+
+    fun exportAppBackupToUri(uri: Uri) {
+        val appContext = getApplication<Application>().applicationContext
+        viewModelScope.launch {
+            val result = BackupRestoreManager.exportBackupToUri(appContext, repository, uri)
+            result.onSuccess { summary ->
+                val ts = withContext(Dispatchers.IO) { repository.getLastAppBackupTimestamp() }
+                _uiState.update {
+                    it.copy(
+                        lastAppBackupTimestamp = ts,
+                        snackbarMessage = "Backup saved: theme, settings & ${summary.blockedCount} blocked number(s)"
+                    )
+                }
+            }.onFailure { err ->
+                showMessage("Backup failed: ${err.localizedMessage ?: "Unable to write file"}")
+            }
+        }
+    }
+
+    fun importAppBackupFromUri(uri: Uri) {
+        val appContext = getApplication<Application>().applicationContext
+        viewModelScope.launch {
+            val result = BackupRestoreManager.importBackupFromUri(appContext, repository, uri)
+            result.onSuccess { summary ->
+                showMessage(
+                    "Restored \"${summary.restoredThemeName}\", settings & ${summary.blockedCount} blocked number(s)"
+                )
+                refreshAllData()
+            }.onFailure { err ->
+                showMessage("Restore failed: ${err.localizedMessage ?: "Invalid backup file"}")
+            }
         }
     }
 }

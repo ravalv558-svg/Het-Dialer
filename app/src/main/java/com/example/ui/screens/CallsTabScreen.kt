@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -17,6 +18,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -45,21 +48,30 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMissed
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +81,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -108,6 +121,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.PersonalizationManager
+import com.example.ui.components.DialerEmptyStateCard
 import com.example.ui.components.DialpadCallButtonVisual
 import com.example.ui.components.rememberColorOsDialPadRipple
 import com.example.model.AppBackgroundStyle
@@ -120,8 +134,10 @@ import com.example.model.ContactItem
 import com.example.model.DialpadButtonVisualStyle
 import com.example.model.DialpadCallButtonStyle
 import com.example.model.OutgoingSimPreference
+import com.example.model.PinnedFavoriteEntry
 import com.example.model.SimAccountInfo
 import com.example.model.SpeedDialEntry
+import com.example.telecom.BlockedNumberMatcher
 import com.example.telecom.DualSimManager
 import com.example.ui.components.CallDirectionArrowIcon
 import com.example.ui.components.ContactCircleAvatar
@@ -135,6 +151,7 @@ import com.example.ui.personalization.LiquidGlassBackdrop
 import com.example.ui.personalization.LiquidGlassCard
 import com.example.ui.theme.ColorOsGreen
 import com.example.ui.theme.ColorOsRed
+import com.example.ui.theme.ColorOsStarGold
 import com.example.ui.theme.ColorOsWhite
 import com.example.ui.theme.LocalPersonalizationConfig
 import kotlinx.coroutines.launch
@@ -148,6 +165,12 @@ enum class CallFilter(val label: String) {
     MISSED("Missed calls"),
     INCOMING("Incoming calls"),
     OUTGOING("Outgoing calls")
+}
+
+private enum class CallsTopSection {
+    ALL,
+    MISSED,
+    INSIGHTS
 }
 
 /**
@@ -191,6 +214,10 @@ fun CallsTabScreen(
     onOpenFullScreenIntentSettings: () -> Unit = {},
     simAccounts: List<SimAccountInfo> = emptyList(),
     outgoingSimPreference: OutgoingSimPreference = OutgoingSimPreference(),
+    pinnedFavorites: List<PinnedFavoriteEntry> = emptyList(),
+    onPinFavoriteContact: (ContactItem) -> Unit = {},
+    onPinFavoriteNumber: (String, String, String?, Long?) -> Unit = { _, _, _, _ -> },
+    onUnpinFavorite: (PinnedFavoriteEntry) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -198,14 +225,24 @@ fun CallsTabScreen(
     val personalization = LocalPersonalizationConfig.current
     val useBackdrop = personalization.homeDialer.backgroundStyle != AppBackgroundStyle.THEME_SOLID
     val primaryAccent = if (personalization.useCustomColors) personalization.primaryColor else ColorOsGreen
+    val dialPadAccent = if (personalization.homeDialer.useCustomDialerAccent) {
+        personalization.homeDialer.customDialpadAccentColor
+    } else {
+        primaryAccent
+    }
 
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var activeSection by remember { mutableStateOf(CallsTopSection.ALL) }
     var activeFilter by remember { mutableStateOf(CallFilter.ALL) }
     var isSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var selectedLogForAction by remember { mutableStateOf<CallLogItem?>(null) }
     var unassignedSpeedDialDigitPrompt by remember { mutableStateOf<Int?>(null) }
+    var showPinFavoriteDialog by remember { mutableStateOf(false) }
+    var pinSearchQuery by remember { mutableStateOf("") }
+    var favoritesGridMode by remember { mutableStateOf(false) }
+    var selectedFavoriteForAction by remember { mutableStateOf<PinnedFavoriteEntry?>(null) }
 
     val baseCallLogsByFilter = remember(callLogs, activeFilter) {
         when (activeFilter) {
@@ -367,13 +404,13 @@ fun CallsTabScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    // Centered ColorOS 16 "All | Missed" Segmented Capsule
+                    // Centered ColorOS 16 "All | Missed | Insights" Segmented Capsule
                     Surface(
                         color = pillContainerColor,
                         shape = RoundedCornerShape(22.dp),
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .width(192.dp)
+                            .width(236.dp)
                             .height(38.dp)
                     ) {
                         Row(
@@ -382,16 +419,23 @@ fun CallsTabScreen(
                                 .padding(3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val isAllSelected = activeFilter != CallFilter.MISSED
+                            val isAllSelected = activeSection == CallsTopSection.ALL
+                            val isMissedSelected = activeSection == CallsTopSection.MISSED
+                            val isInsightsSelected = activeSection == CallsTopSection.INSIGHTS
                             val allTabBg by animateColorAsState(
                                 targetValue = if (isAllSelected) surfaceColor else Color.Transparent,
                                 animationSpec = tween(180),
                                 label = "all_tab_bg"
                             )
                             val missedTabBg by animateColorAsState(
-                                targetValue = if (!isAllSelected) surfaceColor else Color.Transparent,
+                                targetValue = if (isMissedSelected) surfaceColor else Color.Transparent,
                                 animationSpec = tween(180),
                                 label = "missed_tab_bg"
+                            )
+                            val insightsTabBg by animateColorAsState(
+                                targetValue = if (isInsightsSelected) surfaceColor else Color.Transparent,
+                                animationSpec = tween(180),
+                                label = "insights_tab_bg"
                             )
 
                             Box(
@@ -402,6 +446,7 @@ fun CallsTabScreen(
                                     .background(allTabBg)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        activeSection = CallsTopSection.ALL
                                         activeFilter = CallFilter.ALL
                                     }
                                     .testTag("filter_pill_all_calls"),
@@ -410,8 +455,9 @@ fun CallsTabScreen(
                                 Text(
                                     text = "All",
                                     color = if (isAllSelected) textPrimary else textSecondary,
-                                    fontSize = 14.sp,
-                                    fontWeight = if (isAllSelected) FontWeight.Medium else FontWeight.Normal
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (isAllSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1
                                 )
                             }
 
@@ -423,6 +469,7 @@ fun CallsTabScreen(
                                     .background(missedTabBg)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        activeSection = CallsTopSection.MISSED
                                         activeFilter = CallFilter.MISSED
                                     }
                                     .testTag("filter_pill_missed_calls"),
@@ -430,9 +477,33 @@ fun CallsTabScreen(
                             ) {
                                 Text(
                                     text = "Missed",
-                                    color = if (!isAllSelected) textPrimary else textSecondary,
-                                    fontSize = 14.sp,
-                                    fontWeight = if (!isAllSelected) FontWeight.Medium else FontWeight.Normal
+                                    color = if (isMissedSelected) textPrimary else textSecondary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (isMissedSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(19.dp))
+                                    .background(insightsTabBg)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        activeSection = CallsTopSection.INSIGHTS
+                                        onToggleDialPad(false)
+                                    }
+                                    .testTag("filter_pill_insights"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Insights",
+                                    color = if (isInsightsSelected) textPrimary else textSecondary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (isInsightsSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -572,16 +643,16 @@ fun CallsTabScreen(
                 }
             }
 
-            // Large Bold "Phone" Heading matching IMG-20261107-WA0012
+            // Large Bold "Phone" / "Call Insights" Heading
             if (!isSearchActive) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 12.dp),
+                        .padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Phone",
+                        text = if (activeSection == CallsTopSection.INSIGHTS) "Insights" else "Phone",
                         color = textPrimary,
                         fontSize = 34.sp,
                         fontWeight = FontWeight.Bold,
@@ -740,7 +811,7 @@ fun CallsTabScreen(
                 }
             }
 
-            // Call History List
+            // Call History / Insights Content
             if (!hasCallLogPermission) {
                 Column(
                     modifier = Modifier
@@ -774,247 +845,320 @@ fun CallsTabScreen(
                     }
                 }
             } else {
-                val density = LocalDensity.current
-                val currentIsDialPadExpanded by rememberUpdatedState(isDialPadExpanded)
-                val currentOnToggleDialPad by rememberUpdatedState(onToggleDialPad)
-                val upwardSwipeThresholdPx = remember(density) { with(density) { 36.dp.toPx() } }
-                val upwardFlingVelocityThresholdPx = remember(density) { with(density) { 380.dp.toPx() } }
-                var accumulatedUpwardScrollPx by remember { mutableFloatStateOf(0f) }
-
-                val callHistoryNestedScrollConnection = remember(upwardSwipeThresholdPx, upwardFlingVelocityThresholdPx) {
-                    object : NestedScrollConnection {
-                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                            if (source == NestedScrollSource.UserInput && currentIsDialPadExpanded) {
-                                if (available.y < 0f) {
-                                    accumulatedUpwardScrollPx += available.y
-                                    if (shouldAutoHideDialPadOnCallHistorySwipe(
-                                            isDialPadExpanded = currentIsDialPadExpanded,
-                                            accumulatedUpwardDeltaPx = accumulatedUpwardScrollPx,
-                                            distanceThresholdPx = upwardSwipeThresholdPx
-                                        )
-                                    ) {
-                                        accumulatedUpwardScrollPx = 0f
-                                        currentOnToggleDialPad(false)
-                                    }
-                                } else if (available.y > 0f) {
-                                    // Reset on downward drag; downward swipe must never open or toggle the Dialpad
-                                    accumulatedUpwardScrollPx = 0f
-                                }
-                            } else if (!currentIsDialPadExpanded) {
-                                accumulatedUpwardScrollPx = 0f
-                            }
-                            // Never consume scroll delta so Call History scrolls continuously and naturally
-                            return Offset.Zero
-                        }
-
-                        override suspend fun onPreFling(available: Velocity): Velocity {
-                            if (shouldAutoHideDialPadOnCallHistorySwipe(
-                                    isDialPadExpanded = currentIsDialPadExpanded,
-                                    accumulatedUpwardDeltaPx = accumulatedUpwardScrollPx,
-                                    flingVelocityY = available.y,
-                                    distanceThresholdPx = upwardSwipeThresholdPx,
-                                    velocityThresholdPxPerSec = upwardFlingVelocityThresholdPx
-                                )
-                            ) {
-                                accumulatedUpwardScrollPx = 0f
-                                currentOnToggleDialPad(false)
-                            } else {
-                                accumulatedUpwardScrollPx = 0f
-                            }
-                            return Velocity.Zero
-                        }
-                    }
-                }
-
-                val callHistoryBottomPadding by animateDpAsState(
-                    targetValue = if (isDialPadExpanded) 430.dp else 92.dp,
-                    animationSpec = tween(durationMillis = 220),
-                    label = "call_history_bottom_padding"
-                )
-
-                LazyColumn(
+                AnimatedContent(
+                    targetState = activeSection == CallsTopSection.INSIGHTS && !isSearchActive,
+                    transitionSpec = {
+                        fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
+                    },
+                    label = "calls_history_or_insights",
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .nestedScroll(callHistoryNestedScrollConnection)
-                        .pointerInput(upwardSwipeThresholdPx) {
-                            // Passive upward-swipe observer (never consumes pointer changes) so swiping upward
-                            // over Call History collapses the Dialpad even when the list is short or at the bottom,
-                            // without interfering with item taps, long-presses, (i) info buttons, or scrolling.
-                            awaitEachGesture {
-                                val down = awaitFirstDown(
-                                    requireUnconsumed = false,
-                                    pass = PointerEventPass.Initial
-                                )
-                                val pointerId = down.id
-                                var totalDx = 0f
-                                var totalDy = 0f
-                                var upwardDragAccumulatedPx = 0f
-                                var hasCollapsedInThisGesture = false
+                ) { showingInsights ->
+                    if (showingInsights) {
+                        CallHistoryInsightsSection(
+                            callLogs = callLogs,
+                            onCallNumber = { number ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onPlaceCall(number)
+                            },
+                            onOpenContactDetail = { log -> onOpenCallDetails(log) },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        val density = LocalDensity.current
+                        val currentIsDialPadExpanded by rememberUpdatedState(isDialPadExpanded)
+                        val currentOnToggleDialPad by rememberUpdatedState(onToggleDialPad)
+                        val upwardSwipeThresholdPx = remember(density) { with(density) { 36.dp.toPx() } }
+                        val upwardFlingVelocityThresholdPx = remember(density) { with(density) { 380.dp.toPx() } }
+                        var accumulatedUpwardScrollPx by remember { mutableFloatStateOf(0f) }
 
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    val change = event.changes.firstOrNull { it.id == pointerId }
-                                        ?: event.changes.firstOrNull()
-                                        ?: break
-                                    if (!change.pressed) break
-
-                                    val dx = change.position.x - change.previousPosition.x
-                                    val dy = change.position.y - change.previousPosition.y
-                                    totalDx += dx
-                                    totalDy += dy
-
-                                    if (dy < 0f) {
-                                        upwardDragAccumulatedPx += dy
-                                    } else if (dy > 0f) {
-                                        upwardDragAccumulatedPx = 0f
+                        val callHistoryNestedScrollConnection = remember(upwardSwipeThresholdPx, upwardFlingVelocityThresholdPx) {
+                            object : NestedScrollConnection {
+                                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                    if (source == NestedScrollSource.UserInput && currentIsDialPadExpanded) {
+                                        if (available.y < 0f) {
+                                            accumulatedUpwardScrollPx += available.y
+                                            if (shouldAutoHideDialPadOnCallHistorySwipe(
+                                                    isDialPadExpanded = currentIsDialPadExpanded,
+                                                    accumulatedUpwardDeltaPx = accumulatedUpwardScrollPx,
+                                                    distanceThresholdPx = upwardSwipeThresholdPx
+                                                )
+                                            ) {
+                                                accumulatedUpwardScrollPx = 0f
+                                                currentOnToggleDialPad(false)
+                                            }
+                                        } else if (available.y > 0f) {
+                                            accumulatedUpwardScrollPx = 0f
+                                        }
+                                    } else if (!currentIsDialPadExpanded) {
+                                        accumulatedUpwardScrollPx = 0f
                                     }
+                                    return Offset.Zero
+                                }
 
-                                    val isPredominantlyVertical =
-                                        kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx) * 1.15f
-
-                                    if (!hasCollapsedInThisGesture &&
-                                        isPredominantlyVertical &&
-                                        shouldAutoHideDialPadOnCallHistorySwipe(
+                                override suspend fun onPreFling(available: Velocity): Velocity {
+                                    if (shouldAutoHideDialPadOnCallHistorySwipe(
                                             isDialPadExpanded = currentIsDialPadExpanded,
-                                            accumulatedUpwardDeltaPx = upwardDragAccumulatedPx,
-                                            distanceThresholdPx = upwardSwipeThresholdPx
+                                            accumulatedUpwardDeltaPx = accumulatedUpwardScrollPx,
+                                            flingVelocityY = available.y,
+                                            distanceThresholdPx = upwardSwipeThresholdPx,
+                                            velocityThresholdPxPerSec = upwardFlingVelocityThresholdPx
                                         )
                                     ) {
-                                        hasCollapsedInThisGesture = true
                                         accumulatedUpwardScrollPx = 0f
                                         currentOnToggleDialPad(false)
+                                    } else {
+                                        accumulatedUpwardScrollPx = 0f
                                     }
+                                    return Velocity.Zero
                                 }
                             }
                         }
-                        .testTag("call_log_list"),
-                    contentPadding = PaddingValues(
-                        bottom = callHistoryBottomPadding
-                    )
-                ) {
-                    if (dialInput.isNotBlank()) {
-                        item(
-                            key = "add_to_contacts_$dialInput",
-                            contentType = "add_to_contacts_row"
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onCreateContactWithNumber(dialInput) }
-                                    .padding(horizontal = 24.dp, vertical = 12.dp)
-                                    .testTag("dialpad_save_number_row"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PersonAdd,
-                                    contentDescription = "Create contact",
-                                    tint = ColorOsGreen,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(14.dp))
-                                Text(
-                                    text = "Create new contact ($formattedDialInput)",
-                                    color = ColorOsGreen,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
 
-                        items(
-                            items = dialPadMatchedContacts,
-                            key = { "match_contact_${it.id}" },
-                            contentType = { "matched_contact_row" }
-                        ) { matchedContact ->
-                            val primaryNum = matchedContact.primaryPhone.orEmpty()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (primaryNum.isNotBlank()) {
-                                            onPlaceCall(primaryNum)
-                                        } else {
-                                            onOpenContactDetails(matchedContact.id)
+                        val callHistoryBottomPadding by animateDpAsState(
+                            targetValue = if (isDialPadExpanded) 430.dp else 92.dp,
+                            animationSpec = tween(durationMillis = 220),
+                            label = "call_history_bottom_padding"
+                        )
+
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .nestedScroll(callHistoryNestedScrollConnection)
+                                .pointerInput(upwardSwipeThresholdPx) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(
+                                            requireUnconsumed = false,
+                                            pass = PointerEventPass.Initial
+                                        )
+                                        val pointerId = down.id
+                                        var totalDx = 0f
+                                        var totalDy = 0f
+                                        var upwardDragAccumulatedPx = 0f
+                                        var hasCollapsedInThisGesture = false
+
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                                ?: event.changes.firstOrNull()
+                                                ?: break
+                                            if (!change.pressed) break
+
+                                            val dx = change.position.x - change.previousPosition.x
+                                            val dy = change.position.y - change.previousPosition.y
+                                            totalDx += dx
+                                            totalDy += dy
+
+                                            if (dy < 0f) {
+                                                upwardDragAccumulatedPx += dy
+                                            } else if (dy > 0f) {
+                                                upwardDragAccumulatedPx = 0f
+                                            }
+
+                                            val isPredominantlyVertical =
+                                                kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx) * 1.15f
+
+                                            if (!hasCollapsedInThisGesture &&
+                                                isPredominantlyVertical &&
+                                                shouldAutoHideDialPadOnCallHistorySwipe(
+                                                    isDialPadExpanded = currentIsDialPadExpanded,
+                                                    accumulatedUpwardDeltaPx = upwardDragAccumulatedPx,
+                                                    distanceThresholdPx = upwardSwipeThresholdPx
+                                                )
+                                            ) {
+                                                hasCollapsedInThisGesture = true
+                                                accumulatedUpwardScrollPx = 0f
+                                                currentOnToggleDialPad(false)
+                                            }
                                         }
                                     }
-                                    .padding(horizontal = 24.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                ContactCircleAvatar(
-                                    name = matchedContact.displayName,
-                                    photoUri = matchedContact.photoUri,
-                                    size = 38.dp,
-                                    fontSize = 16.sp
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = matchedContact.displayName,
-                                        color = textPrimary,
-                                        fontSize = 16.sp
+                                }
+                                .testTag("call_log_list"),
+                            contentPadding = PaddingValues(
+                                bottom = callHistoryBottomPadding
+                            )
+                        ) {
+                            // Speed Dial Favorites Row / Grid at the top of the dialer
+                            if (dialInput.isBlank() && !isSearchActive && activeFilter == CallFilter.ALL) {
+                                item(
+                                    key = "speed_dial_favorites_section",
+                                    contentType = "favorites_section"
+                                ) {
+                                    SpeedDialFavoritesSection(
+                                        favorites = pinnedFavorites,
+                                        isGridMode = favoritesGridMode,
+                                        accentColor = dialPadAccent,
+                                        textPrimary = textPrimary,
+                                        textSecondary = textSecondary,
+                                        surfaceColor = surfaceColor,
+                                        pillContainerColor = pillContainerColor,
+                                        onToggleGridMode = { favoritesGridMode = !favoritesGridMode },
+                                        onOpenPinPicker = {
+                                            pinSearchQuery = ""
+                                            showPinFavoriteDialog = true
+                                        },
+                                        onOpenSpeedDialSettings = { onOpenSpeedDialSettings(2) },
+                                        onCallFavorite = { fav ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onPlaceCall(fav.phoneNumber)
+                                        },
+                                        onLongPressFavorite = { fav ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            selectedFavoriteForAction = fav
+                                        }
                                     )
-                                    if (primaryNum.isNotBlank()) {
+                                }
+                            }
+
+                            if (dialInput.isNotBlank()) {
+                                item(
+                                    key = "add_to_contacts_$dialInput",
+                                    contentType = "add_to_contacts_row"
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onCreateContactWithNumber(dialInput) }
+                                            .padding(horizontal = 24.dp, vertical = 12.dp)
+                                            .testTag("dialpad_save_number_row"),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PersonAdd,
+                                            contentDescription = "Create contact",
+                                            tint = dialPadAccent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(14.dp))
                                         Text(
-                                            text = primaryNum,
-                                            color = textSecondary,
-                                            fontSize = 13.sp
+                                            text = "Create new contact ($formattedDialInput)",
+                                            color = dialPadAccent,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Medium
                                         )
                                     }
                                 }
-                                IconButton(
-                                    onClick = { onOpenContactDetails(matchedContact.id) }
-                                ) {
-                                    OutlinedInfoIcon(tint = textPrimary)
+
+                                items(
+                                    items = dialPadMatchedContacts,
+                                    key = { "match_contact_${it.id}" },
+                                    contentType = { "matched_contact_row" }
+                                ) { matchedContact ->
+                                    val primaryNum = matchedContact.primaryPhone.orEmpty()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                if (primaryNum.isNotBlank()) {
+                                                    onPlaceCall(primaryNum)
+                                                } else {
+                                                    onOpenContactDetails(matchedContact.id)
+                                                }
+                                            }
+                                            .padding(horizontal = 24.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        ContactCircleAvatar(
+                                            name = matchedContact.displayName,
+                                            photoUri = matchedContact.photoUri,
+                                            size = 38.dp,
+                                            fontSize = 16.sp
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = matchedContact.displayName,
+                                                color = textPrimary,
+                                                fontSize = 16.sp
+                                            )
+                                            if (primaryNum.isNotBlank()) {
+                                                Text(
+                                                    text = primaryNum,
+                                                    color = textSecondary,
+                                                    fontSize = 13.sp
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { onOpenContactDetails(matchedContact.id) }
+                                        ) {
+                                            OutlinedInfoIcon(tint = textPrimary)
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
 
-                    if (filteredCallLogs.isEmpty() && dialPadMatchedContacts.isEmpty()) {
-                        item(
-                            key = "empty_call_logs",
-                            contentType = "empty_state"
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 56.dp, horizontal = 24.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = when {
-                                        dialInput.isNotBlank() || searchQuery.isNotBlank() ->
-                                            "No matching calls found"
-                                        activeFilter == CallFilter.MISSED ->
-                                            "No missed calls"
-                                        else ->
-                                            "No recent calls on this device"
-                                    },
-                                    color = textSecondary,
-                                    fontSize = 15.sp
-                                )
+                            if (filteredCallLogs.isEmpty() && dialPadMatchedContacts.isEmpty()) {
+                                item(
+                                    key = "empty_call_logs",
+                                    contentType = "empty_state"
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 20.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        when {
+                                            dialInput.isNotBlank() || searchQuery.isNotBlank() -> {
+                                                DialerEmptyStateCard(
+                                                    icon = Icons.Default.Search,
+                                                    title = "No matching calls found",
+                                                    subtitle = "No contacts or call history entries match your current query.",
+                                                    accentColor = dialPadAccent,
+                                                    compact = isDialPadExpanded,
+                                                    testTag = "call_log_search_empty_state"
+                                                )
+                                            }
+                                            activeFilter == CallFilter.MISSED -> {
+                                                DialerEmptyStateCard(
+                                                    icon = Icons.AutoMirrored.Filled.CallMissed,
+                                                    title = "No missed calls",
+                                                    subtitle = "You're all caught up — there are no missed calls to return.",
+                                                    accentColor = ColorOsGreen,
+                                                    compact = isDialPadExpanded,
+                                                    testTag = "call_log_missed_empty_state"
+                                                )
+                                            }
+                                            else -> {
+                                                DialerEmptyStateCard(
+                                                    icon = Icons.Default.Call,
+                                                    title = "No recent calls yet",
+                                                    subtitle = "Dial a number using the keypad or tap a favorite to start your first call.",
+                                                    accentColor = dialPadAccent,
+                                                    actionLabel = if (!isDialPadExpanded) "Open Dial Pad" else null,
+                                                    onActionClick = if (!isDialPadExpanded) {
+                                                        { onToggleDialPad(true) }
+                                                    } else null,
+                                                    compact = isDialPadExpanded,
+                                                    testTag = "call_log_empty_state"
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                items(
+                                    items = filteredCallLogs,
+                                    key = { "call_log_${it.id}" },
+                                    contentType = { "call_log_row" }
+                                ) { item ->
+                                    CallLogRow(
+                                        item = item,
+                                        textPrimary = textPrimary,
+                                        textSecondary = textSecondary,
+                                        dividerColor = dividerColor,
+                                        onCallClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onPlaceCall(item.number)
+                                        },
+                                        onLongClick = { selectedLogForAction = item },
+                                        onInfoClick = { onOpenCallDetails(item) }
+                                    )
+                                }
                             }
-                        }
-                    } else {
-                        items(
-                            items = filteredCallLogs,
-                            key = { "call_log_${it.id}" },
-                            contentType = { "call_log_row" }
-                        ) { item ->
-                            CallLogRow(
-                                item = item,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary,
-                                dividerColor = dividerColor,
-                                onCallClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onPlaceCall(item.number)
-                                },
-                                onLongClick = { selectedLogForAction = item },
-                                onInfoClick = { onOpenCallDetails(item) }
-                            )
                         }
                     }
                 }
@@ -1091,17 +1235,17 @@ fun CallsTabScreen(
             )
         }
 
-        // Floating Dialpad Re-Expand Button when collapsed
-        if (!isDialPadExpanded) {
+        // Floating Dialpad Re-Expand Button when collapsed (hidden on Insights view)
+        if (!isDialPadExpanded && activeSection != CallsTopSection.INSIGHTS) {
             val fabShape = PersonalizationManager.shapeFor(personalization.homeDialer.dialpadButtonShape, 58f)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 24.dp, bottom = 20.dp)
                     .size(58.dp)
-                    .shadow(8.dp, fabShape, spotColor = primaryAccent.copy(alpha = 0.5f))
+                    .shadow(8.dp, fabShape, spotColor = dialPadAccent.copy(alpha = 0.5f))
                     .clip(fabShape)
-                    .background(primaryAccent)
+                    .background(dialPadAccent)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onToggleDialPad(true)
@@ -1255,6 +1399,619 @@ fun CallsTabScreen(
                     Text("Cancel", color = textSecondary)
                 }
             }
+        )
+    }
+
+    // Long-press action dialog for a pinned favorite
+    selectedFavoriteForAction?.let { fav ->
+        AlertDialog(
+            onDismissRequest = { selectedFavoriteForAction = null },
+            containerColor = surfaceColor,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = fav.displayName,
+                    color = textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = fav.phoneNumber,
+                        color = textSecondary,
+                        fontSize = 14.sp
+                    )
+                    if (fav.speedDialDigit != null) {
+                        Text(
+                            text = "Speed dial key: ${fav.speedDialDigit} (long-press ${fav.speedDialDigit} on keypad)",
+                            color = dialPadAccent,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    if (fav.isSystemStarred) {
+                        Text(
+                            text = "Synced from your starred contacts.",
+                            color = textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val number = fav.phoneNumber
+                        selectedFavoriteForAction = null
+                        onPlaceCall(number)
+                    }
+                ) {
+                    Text("Call now", color = dialPadAccent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (!fav.isSystemStarred) {
+                        TextButton(
+                            onClick = {
+                                val target = fav
+                                selectedFavoriteForAction = null
+                                onUnpinFavorite(target)
+                            },
+                            modifier = Modifier.testTag("favorite_dialog_unpin_btn")
+                        ) {
+                            Text("Unpin", color = ColorOsRed)
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            selectedFavoriteForAction = null
+                            onOpenSpeedDialSettings(fav.speedDialDigit ?: 2)
+                        }
+                    ) {
+                        Text("Speed dial", color = textPrimary)
+                    }
+                }
+            }
+        )
+    }
+
+    // Pin Favorite Picker Dialog (Contacts & Recent Callers)
+    if (showPinFavoriteDialog) {
+        val alreadyPinnedNorm = remember(pinnedFavorites) {
+            pinnedFavorites.map { BlockedNumberMatcher.canonicalStorageKey(it.phoneNumber) }.toSet()
+        }
+        val contactCandidates = remember(contacts, alreadyPinnedNorm, pinSearchQuery) {
+            val q = pinSearchQuery.trim()
+            contacts.filter { contact ->
+                val primary = contact.primaryPhone?.trim().orEmpty()
+                val norm = BlockedNumberMatcher.canonicalStorageKey(primary)
+                primary.isNotBlank() &&
+                    norm !in alreadyPinnedNorm &&
+                    (q.isBlank() || contact.displayName.contains(q, ignoreCase = true) || primary.contains(q, ignoreCase = true))
+            }
+        }
+        val recentCandidates = remember(callLogs, alreadyPinnedNorm, contactCandidates, pinSearchQuery) {
+            val q = pinSearchQuery.trim()
+            val contactNorms = contactCandidates.mapNotNull { it.primaryPhone }
+                .map { BlockedNumberMatcher.canonicalStorageKey(it) }.toSet()
+            val seen = LinkedHashSet<String>()
+            callLogs.filter { log ->
+                val raw = log.number.trim()
+                val norm = BlockedNumberMatcher.canonicalStorageKey(raw)
+                raw.isNotBlank() &&
+                    !BlockedNumberMatcher.isUnavailableCallerId(raw) &&
+                    norm !in alreadyPinnedNorm &&
+                    norm !in contactNorms &&
+                    seen.add(norm) &&
+                    (q.isBlank() || log.displayTitle.contains(q, ignoreCase = true) || raw.contains(q, ignoreCase = true))
+            }.take(12)
+        }
+
+        AlertDialog(
+            onDismissRequest = { showPinFavoriteDialog = false },
+            containerColor = surfaceColor,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Pin a favorite contact",
+                    color = textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = pinSearchQuery,
+                        onValueChange = { pinSearchQuery = it },
+                        placeholder = { Text("Search contacts or recent calls") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = textSecondary
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pin_favorite_search_input")
+                    )
+                    if (contactCandidates.isEmpty() && recentCandidates.isEmpty()) {
+                        Text(
+                            text = "No more unpinned contacts or recent numbers found.",
+                            color = textSecondary,
+                            fontSize = 13.5.sp,
+                            modifier = Modifier.padding(vertical = 14.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                        ) {
+                            if (contactCandidates.isNotEmpty()) {
+                                items(
+                                    items = contactCandidates,
+                                    key = { "pin_contact_${it.id}" }
+                                ) { contact ->
+                                    val phone = contact.primaryPhone.orEmpty()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                onPinFavoriteContact(contact)
+                                                showPinFavoriteDialog = false
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ContactCircleAvatar(
+                                            name = contact.displayName,
+                                            photoUri = contact.photoUri,
+                                            size = 38.dp,
+                                            fontSize = 15.sp
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = contact.displayName,
+                                                color = textPrimary,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = phone,
+                                                color = textSecondary,
+                                                fontSize = 12.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Default.PushPin,
+                                            contentDescription = "Pin",
+                                            tint = dialPadAccent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (recentCandidates.isNotEmpty()) {
+                                item(key = "pin_recent_header") {
+                                    Text(
+                                        text = "Recent callers",
+                                        color = textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 6.dp)
+                                    )
+                                }
+                                items(
+                                    items = recentCandidates,
+                                    key = { "pin_recent_${it.id}_${it.number}" }
+                                ) { log ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                onPinFavoriteNumber(
+                                                    log.displayTitle,
+                                                    log.number,
+                                                    log.photoUri,
+                                                    log.contactId
+                                                )
+                                                showPinFavoriteDialog = false
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ContactCircleAvatar(
+                                            name = log.displayTitle,
+                                            photoUri = log.photoUri,
+                                            size = 38.dp,
+                                            fontSize = 15.sp
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = log.displayTitle,
+                                                color = textPrimary,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = log.formattedNumber.ifBlank { log.number },
+                                                color = textSecondary,
+                                                fontSize = 12.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Default.PushPin,
+                                            contentDescription = "Pin",
+                                            tint = dialPadAccent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPinFavoriteDialog = false }) {
+                    Text("Close", color = textSecondary)
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SpeedDialFavoritesSection(
+    favorites: List<PinnedFavoriteEntry>,
+    isGridMode: Boolean,
+    accentColor: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    surfaceColor: Color,
+    pillContainerColor: Color,
+    onToggleGridMode: () -> Unit,
+    onOpenPinPicker: () -> Unit,
+    onOpenSpeedDialSettings: () -> Unit,
+    onCallFavorite: (PinnedFavoriteEntry) -> Unit,
+    onLongPressFavorite: (PinnedFavoriteEntry) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .testTag("speed_dial_favorites_section")
+    ) {
+        if (favorites.isEmpty()) {
+            // Sleek compact 1-line invite bar so Call History stays visible immediately below
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Surface(
+                    color = pillContainerColor.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenPinPicker)
+                        .testTag("favorites_empty_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Star,
+                            contentDescription = null,
+                            tint = ColorOsStarGold,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Pin favorite contacts for 1-tap calling",
+                            color = textSecondary,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "+ Pin",
+                            color = accentColor,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag("favorites_pin_button")
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = pillContainerColor,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenSpeedDialSettings)
+                        .testTag("favorites_speed_dial_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Speed,
+                            contentDescription = "Speed dial keys",
+                            tint = textSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "1–9",
+                            color = textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = null,
+                        tint = ColorOsStarGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Favorites",
+                        color = textPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (favorites.size >= 4) {
+                        Surface(
+                            color = pillContainerColor,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClick = onToggleGridMode)
+                                .testTag("favorites_layout_toggle_btn")
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isGridMode) Icons.Default.ViewAgenda else Icons.Default.GridView,
+                                    contentDescription = if (isGridMode) "Switch to row" else "Switch to grid",
+                                    tint = textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = pillContainerColor,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onOpenSpeedDialSettings)
+                            .testTag("favorites_speed_dial_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = "Speed dial keys",
+                                tint = textSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "1–9",
+                                color = textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = accentColor.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onOpenPinPicker)
+                            .testTag("favorites_pin_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "Pin favorite",
+                                tint = accentColor,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "Pin",
+                                color = accentColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isGridMode && favorites.size >= 4) {
+                val rows = remember(favorites) { favorites.chunked(4) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { fav ->
+                                FavoriteAvatarTile(
+                                    favorite = fav,
+                                    accentColor = accentColor,
+                                    textPrimary = textPrimary,
+                                    surfaceColor = surfaceColor,
+                                    onClick = { onCallFavorite(fav) },
+                                    onLongClick = { onLongPressFavorite(fav) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(4 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(
+                        items = favorites,
+                        key = { "pinned_fav_${it.id}" }
+                    ) { fav ->
+                        FavoriteAvatarTile(
+                            favorite = fav,
+                            accentColor = accentColor,
+                            textPrimary = textPrimary,
+                            surfaceColor = surfaceColor,
+                            onClick = { onCallFavorite(fav) },
+                            onLongClick = { onLongPressFavorite(fav) },
+                            modifier = Modifier.width(68.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FavoriteAvatarTile(
+    favorite: PinnedFavoriteEntry,
+    accentColor: Color,
+    textPrimary: Color,
+    surfaceColor: Color,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(vertical = 6.dp, horizontal = 4.dp)
+            .testTag("pinned_favorite_tile_${favorite.id}"),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(contentAlignment = Alignment.BottomEnd) {
+            ContactCircleAvatar(
+                name = favorite.displayName,
+                photoUri = favorite.photoUri,
+                size = 50.dp,
+                fontSize = 19.sp
+            )
+            if (favorite.speedDialDigit != null) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(accentColor)
+                        .border(1.5.dp, surfaceColor, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = favorite.speedDialDigit.toString(),
+                        color = ColorOsWhite,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(ColorOsGreen)
+                        .border(1.5.dp, surfaceColor, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Call,
+                        contentDescription = null,
+                        tint = ColorOsWhite,
+                        modifier = Modifier.size(10.dp)
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(
+            text = favorite.shortName,
+            color = textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -1483,6 +2240,13 @@ private fun ColorOsDialPadSheet(
     val haptic = LocalHapticFeedback.current
     val personalization = LocalPersonalizationConfig.current
     val isGlassSheet = personalization.homeDialer.dialpadGlassSheet
+    val sheetAccent = if (personalization.homeDialer.useCustomDialerAccent) {
+        personalization.homeDialer.customDialpadAccentColor
+    } else if (personalization.useCustomColors) {
+        personalization.primaryColor
+    } else {
+        ColorOsGreen
+    }
 
     val surfaceColor = if (isGlassSheet) {
         MaterialTheme.colorScheme.surface.copy(
@@ -1615,7 +2379,7 @@ private fun ColorOsDialPadSheet(
                             fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.Center
                         ),
-                        cursorBrush = SolidColor(ColorOsGreen),
+                        cursorBrush = SolidColor(sheetAccent),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Phone
                         ),
@@ -1648,7 +2412,7 @@ private fun ColorOsDialPadSheet(
                             Icon(
                                 imageVector = Icons.Default.ContentCopy,
                                 contentDescription = "Copy number",
-                                tint = ColorOsGreen,
+                                tint = sheetAccent,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -1665,7 +2429,7 @@ private fun ColorOsDialPadSheet(
                     } else {
                         simStatusLabel
                     },
-                    color = if (liveMatchCount > 0) ColorOsGreen else textSecondary,
+                    color = if (liveMatchCount > 0) sheetAccent else textSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier

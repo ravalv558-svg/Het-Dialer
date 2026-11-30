@@ -69,7 +69,9 @@ private enum class ActiveColorTarget(val label: String) {
     SECONDARY("Secondary Color"),
     ACCENT("Accent Color"),
     TEXT("Text Color"),
-    MISSED_CALL("Missed Call Highlight")
+    MISSED_CALL("Missed Call Highlight"),
+    DIALPAD_ACCENT("Dial Pad Accent Color"),
+    CALL_BUTTON_ACCENT("Call Button Color")
 }
 
 @Composable
@@ -113,6 +115,13 @@ fun HomeDialerCategoryContent(
 
         CallButtonStyleSectionCard(
             config = config,
+            onShowMessage = onShowMessage
+        )
+
+        DialpadCustomAccentSectionCard(
+            config = config,
+            onPickDialpadAccent = { activeColorTarget = ActiveColorTarget.DIALPAD_ACCENT },
+            onPickCallButtonColor = { activeColorTarget = ActiveColorTarget.CALL_BUTTON_ACCENT },
             onShowMessage = onShowMessage
         )
 
@@ -293,6 +302,8 @@ fun HomeDialerCategoryContent(
             ActiveColorTarget.ACCENT -> config.accentColor
             ActiveColorTarget.TEXT -> config.customTextColor
             ActiveColorTarget.MISSED_CALL -> config.missedCallColor
+            ActiveColorTarget.DIALPAD_ACCENT -> config.homeDialer.customDialpadAccentColor
+            ActiveColorTarget.CALL_BUTTON_ACCENT -> config.homeDialer.customCallButtonColor
         }
         LiquidGlassColorPickerDialog(
             title = "Pick ${target.label}",
@@ -309,11 +320,200 @@ fun HomeDialerCategoryContent(
                         ActiveColorTarget.MISSED_CALL -> current.copy(
                             callHistory = current.callHistory.copy(missedCallColorArgb = argb)
                         )
+                        ActiveColorTarget.DIALPAD_ACCENT -> current.copy(
+                            homeDialer = current.homeDialer.copy(
+                                useCustomDialerAccent = true,
+                                customDialpadAccentArgb = argb
+                            )
+                        )
+                        ActiveColorTarget.CALL_BUTTON_ACCENT -> current.copy(
+                            homeDialer = current.homeDialer.copy(
+                                useCustomDialerAccent = true,
+                                customCallButtonColorArgb = argb
+                            )
+                        )
                     }
                 }
                 activeColorTarget = null
             }
         )
+    }
+}
+
+@Composable
+private fun DialpadCustomAccentSectionCard(
+    config: PersonalizationConfig,
+    onPickDialpadAccent: () -> Unit,
+    onPickCallButtonColor: () -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val isDark = isPersonalizationDark(config)
+    val quickSwatches = remember {
+        listOf(
+            0xFF12C43CL, // Classic Green
+            0xFF0A84FFL, // Ocean Blue
+            0xFF8B5CF6L, // Royal Violet
+            0xFFFF6B57L, // Sunset Coral
+            0xFFE11D48L, // Rose Crimson
+            0xFFF59E0BL, // Warm Amber Gold
+            0xFF06B6D4L, // Arctic Cyan
+            0xFFEC4899L  // Neon Magenta
+        )
+    }
+
+    LiquidGlassCard(
+        config = config,
+        highlightAccent = if (config.homeDialer.useCustomDialerAccent) {
+            config.homeDialer.customCallButtonColor
+        } else {
+            Color(0xFF12C43C)
+        },
+        modifier = Modifier.testTag("dialpad_custom_accent_section")
+    ) {
+        Text(
+            text = "Custom Dial Pad & Call Button Accent",
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = "Pick any color for your dial pad highlights and call button",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        LiquidGlassToggleRow(
+            title = "Use Custom Dialer Accent",
+            subtitle = "Tint dial pad accents & call button with your chosen color",
+            checked = config.homeDialer.useCustomDialerAccent,
+            onCheckedChange = { enabled ->
+                PersonalizationManager.updateDraft {
+                    it.copy(homeDialer = it.homeDialer.copy(useCustomDialerAccent = enabled))
+                }
+            },
+            config = config,
+            testTag = "toggle_custom_dialer_accent"
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Quick vibrant swatch strip (applies to both dialpad & call button together for 1-tap styling)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            quickSwatches.forEachIndexed { idx, argb ->
+                val swatchColor = Color(argb)
+                val isSelected = config.homeDialer.useCustomDialerAccent &&
+                    config.homeDialer.customCallButtonColorArgb == argb
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(swatchColor)
+                        .border(
+                            width = if (isSelected) 2.5.dp else 1.dp,
+                            color = if (isSelected) {
+                                if (isDark) Color.White else Color(0xFF0E1726)
+                            } else {
+                                Color.White.copy(alpha = 0.55f)
+                            },
+                            shape = androidx.compose.foundation.shape.CircleShape
+                        )
+                        .clickable {
+                            PersonalizationManager.updateDraft {
+                                it.copy(
+                                    homeDialer = it.homeDialer.copy(
+                                        useCustomDialerAccent = true,
+                                        customDialpadAccentArgb = argb,
+                                        customCallButtonColorArgb = argb
+                                    )
+                                )
+                            }
+                        }
+                        .testTag("dialpad_quick_accent_swatch_$idx"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Selected accent color",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        ColorSwatchRow(
+            label = "Dial Pad Accent Color",
+            color = config.homeDialer.customDialpadAccentColor,
+            onClick = onPickDialpadAccent,
+            testTag = "swatch_dialpad_accent_color"
+        )
+        ColorSwatchRow(
+            label = "Call Button Color",
+            color = config.homeDialer.customCallButtonColor,
+            onClick = onPickCallButtonColor,
+            testTag = "swatch_call_button_color"
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            LiquidGlassActionChip(
+                label = "Classic Green",
+                icon = Icons.Default.Refresh,
+                config = config,
+                isPrimary = false,
+                onClick = {
+                    val resetConfig = PersonalizationManager.draftConfig.value.copy(
+                        homeDialer = PersonalizationManager.draftConfig.value.homeDialer.copy(
+                            useCustomDialerAccent = false,
+                            customDialpadAccentArgb = 0xFF12C43CL,
+                            customCallButtonColorArgb = 0xFF12C43CL
+                        )
+                    )
+                    PersonalizationManager.updateDraft { resetConfig }
+                    coroutineScope.launch {
+                        PersonalizationManager.applyEverywhereAsync(context, resetConfig)
+                        onShowMessage("Dial pad & call button restored to Classic Green")
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("dialpad_accent_reset_btn")
+            )
+            LiquidGlassActionChip(
+                label = "Apply Accent",
+                icon = Icons.Default.CheckCircle,
+                config = config,
+                isPrimary = true,
+                onClick = {
+                    val target = PersonalizationManager.draftConfig.value
+                    coroutineScope.launch {
+                        PersonalizationManager.applyEverywhereAsync(context, target)
+                        onShowMessage("Custom dial pad & call button accent applied")
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("dialpad_accent_apply_btn")
+            )
+        }
     }
 }
 
@@ -573,13 +773,15 @@ private fun CallButtonStyleSectionCard(
                     val currentApplied = PersonalizationManager.appliedConfig.value
                     val resetApplied = currentApplied.copy(
                         homeDialer = currentApplied.homeDialer.copy(
-                            callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE
+                            callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE,
+                            useCustomDialerAccent = false
                         )
                     )
                     PersonalizationManager.updateDraft {
                         it.copy(
                             homeDialer = it.homeDialer.copy(
-                                callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE
+                                callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE,
+                                useCustomDialerAccent = false
                             )
                         )
                     }

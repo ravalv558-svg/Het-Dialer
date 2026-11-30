@@ -127,12 +127,7 @@ enum class DialpadCallButtonStyle(
 ) {
     CLASSIC_PHONE(
         label = "Classic Phone",
-        subtitle = "Default green telephone button",
-        isPremiumTierInRelease = false
-    ),
-    DEVASHISH_PHOTO(
-        label = "Devashish Photo",
-        subtitle = "Photo cutout",
+        subtitle = "Default classic green handset",
         isPremiumTierInRelease = false
     ),
     LIQUID_GLASS(
@@ -168,6 +163,11 @@ enum class DialpadCallButtonStyle(
     AURORA_GLASS(
         label = "Aurora Glass",
         subtitle = "Multi-hue frosted glass spectrum",
+        isPremiumTierInRelease = false
+    ),
+    DEVASHISH_PHOTO(
+        label = "Devashish Photo",
+        subtitle = "Optional photo cutout style",
         isPremiumTierInRelease = false
     );
 
@@ -336,8 +336,14 @@ data class HomeDialerConfig(
     val dialpadButtonStyle: DialpadButtonVisualStyle = DialpadButtonVisualStyle.CLEAN_SOLID,
     val dialpadButtonSize: ButtonSizeScale = ButtonSizeScale.STANDARD,
     val dialpadGlassSheet: Boolean = false,
-    val callButtonStyle: DialpadCallButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE
-)
+    val callButtonStyle: DialpadCallButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE,
+    val useCustomDialerAccent: Boolean = false,
+    val customDialpadAccentArgb: Long = 0xFF12C43CL,
+    val customCallButtonColorArgb: Long = 0xFF12C43CL
+) {
+    val customDialpadAccentColor: Color get() = Color(customDialpadAccentArgb)
+    val customCallButtonColor: Color get() = Color(customCallButtonColorArgb)
+}
 
 data class ContactsAppearanceConfig(
     val avatarShape: ButtonShapeStyle = ButtonShapeStyle.CIRCLE,
@@ -477,6 +483,9 @@ data class PersonalizationConfig(
                 put("dialpadButtonSize", s.homeDialer.dialpadButtonSize.name)
                 put("dialpadGlassSheet", s.homeDialer.dialpadGlassSheet)
                 put("callButtonStyle", s.homeDialer.callButtonStyle.name)
+                put("useCustomDialerAccent", s.homeDialer.useCustomDialerAccent)
+                put("customDialpadAccentArgb", s.homeDialer.customDialpadAccentArgb)
+                put("customCallButtonColorArgb", s.homeDialer.customCallButtonColorArgb)
             })
 
             put("contacts", JSONObject().apply {
@@ -578,7 +587,10 @@ data class PersonalizationConfig(
                     dialpadButtonStyle = DialpadButtonVisualStyle.fromName(hd?.optString("dialpadButtonStyle")),
                     dialpadButtonSize = ButtonSizeScale.fromName(hd?.optString("dialpadButtonSize")),
                     dialpadGlassSheet = hd?.optBoolean("dialpadGlassSheet", false) ?: false,
-                    callButtonStyle = DialpadCallButtonStyle.fromName(hd?.optString("callButtonStyle"))
+                    callButtonStyle = DialpadCallButtonStyle.fromName(hd?.optString("callButtonStyle")),
+                    useCustomDialerAccent = hd?.optBoolean("useCustomDialerAccent", false) ?: false,
+                    customDialpadAccentArgb = hd?.optLong("customDialpadAccentArgb", 0xFF12C43CL) ?: 0xFF12C43CL,
+                    customCallButtonColorArgb = hd?.optLong("customCallButtonColorArgb", 0xFF12C43CL) ?: 0xFF12C43CL
                 ),
                 contacts = ContactsAppearanceConfig(
                     avatarShape = ButtonShapeStyle.fromName(ct?.optString("avatarShape")),
@@ -831,6 +843,233 @@ object BuiltInPersonalizationPresets {
                     fontFamily = StudioFontFamily.SPACE_GROTESK,
                     letterSpacingSp = 0.25f
                 )
+            )
+        ),
+        SavedCustomTheme(
+            id = "preset_emerald_velvet",
+            name = "Emerald Velvet Dark",
+            createdAt = 5L,
+            updatedAt = 5L,
+            isBuiltInPreset = true,
+            config = PersonalizationConfig(
+                activeThemeId = "preset_emerald_velvet",
+                activeThemeName = "Emerald Velvet Dark",
+                themeMode = AppThemeMode.DARK,
+                useCustomColors = true,
+                primaryColorArgb = 0xFF10B981L,
+                secondaryColorArgb = 0xFF34D399L,
+                accentColorArgb = 0xFF6EE7B7L,
+                homeDialer = HomeDialerConfig(
+                    backgroundStyle = AppBackgroundStyle.DEEP_SAPPHIRE,
+                    dialpadButtonShape = ButtonShapeStyle.ROUNDED_SQUIRCLE,
+                    dialpadButtonStyle = DialpadButtonVisualStyle.SOFT_TINT,
+                    dialpadGlassSheet = true,
+                    callButtonStyle = DialpadCallButtonStyle.PREMIUM_3D,
+                    useCustomDialerAccent = true,
+                    customDialpadAccentArgb = 0xFF10B981L,
+                    customCallButtonColorArgb = 0xFF10B981L
+                ),
+                contacts = ContactsAppearanceConfig(
+                    avatarShape = ButtonShapeStyle.ROUNDED_SQUIRCLE,
+                    cardCornerRadiusDp = 22f,
+                    profileHeaderStyle = ContactHeaderStyle.HERO_GLASS_CARD,
+                    showAvatarGlowRing = true
+                ),
+                callHistory = CallHistoryAppearanceConfig(
+                    layoutStyle = CallHistoryLayoutStyle.GLASS_CARDS,
+                    directionIconStyle = CallDirectionIconStyle.BADGE_PILLS
+                ),
+                typography = TypographyConfig(fontFamily = StudioFontFamily.OUTFIT)
+            )
+        ),
+        SavedCustomTheme(
+            id = "preset_sunset_coral",
+            name = "Sunset Coral Glow",
+            createdAt = 6L,
+            updatedAt = 6L,
+            isBuiltInPreset = true,
+            config = PersonalizationConfig(
+                activeThemeId = "preset_sunset_coral",
+                activeThemeName = "Sunset Coral Glow",
+                themeMode = AppThemeMode.DARK,
+                useCustomColors = true,
+                primaryColorArgb = 0xFFFF6B57L,
+                secondaryColorArgb = 0xFFFF9F43L,
+                accentColorArgb = 0xFFFFD166L,
+                homeDialer = HomeDialerConfig(
+                    backgroundStyle = AppBackgroundStyle.LIQUID_MESH,
+                    dialpadButtonShape = ButtonShapeStyle.PILL,
+                    dialpadButtonStyle = DialpadButtonVisualStyle.LIQUID_GLASS,
+                    dialpadGlassSheet = true,
+                    callButtonStyle = DialpadCallButtonStyle.GRADIENT_GLOW,
+                    useCustomDialerAccent = true,
+                    customDialpadAccentArgb = 0xFFFF6B57L,
+                    customCallButtonColorArgb = 0xFFFF6B57L
+                ),
+                contacts = ContactsAppearanceConfig(
+                    avatarShape = ButtonShapeStyle.CIRCLE,
+                    cardCornerRadiusDp = 24f,
+                    profileHeaderStyle = ContactHeaderStyle.HERO_GLASS_CARD,
+                    showAvatarGlowRing = true
+                ),
+                callHistory = CallHistoryAppearanceConfig(
+                    layoutStyle = CallHistoryLayoutStyle.GLASS_CARDS,
+                    directionIconStyle = CallDirectionIconStyle.BADGE_PILLS
+                ),
+                typography = TypographyConfig(fontFamily = StudioFontFamily.PLUS_JAKARTA_SANS)
+            )
+        ),
+        SavedCustomTheme(
+            id = "preset_royal_amethyst",
+            name = "Royal Amethyst",
+            createdAt = 7L,
+            updatedAt = 7L,
+            isBuiltInPreset = true,
+            config = PersonalizationConfig(
+                activeThemeId = "preset_royal_amethyst",
+                activeThemeName = "Royal Amethyst",
+                themeMode = AppThemeMode.DARK,
+                useCustomColors = true,
+                primaryColorArgb = 0xFF8B5CF6L,
+                secondaryColorArgb = 0xFFC084FCL,
+                accentColorArgb = 0xFFE879F9L,
+                homeDialer = HomeDialerConfig(
+                    backgroundStyle = AppBackgroundStyle.DEEP_SAPPHIRE,
+                    dialpadButtonShape = ButtonShapeStyle.ROUNDED_SQUIRCLE,
+                    dialpadButtonStyle = DialpadButtonVisualStyle.OUTLINED_GLOW,
+                    dialpadGlassSheet = true,
+                    callButtonStyle = DialpadCallButtonStyle.AURORA_GLASS,
+                    useCustomDialerAccent = true,
+                    customDialpadAccentArgb = 0xFFA855F7L,
+                    customCallButtonColorArgb = 0xFF8B5CF6L
+                ),
+                ongoingCall = OngoingCallAppearanceConfig(
+                    buttonShape = ButtonShapeStyle.ROUNDED_SQUIRCLE,
+                    buttonStyle = OngoingButtonVisualStyle.NEON_RIM,
+                    waveformAccentStyle = WaveformAccentStyle.MATCH_THEME_ACCENT
+                ),
+                typography = TypographyConfig(fontFamily = StudioFontFamily.SPACE_GROTESK)
+            )
+        ),
+        SavedCustomTheme(
+            id = "preset_carbon_oled_gold",
+            name = "Carbon OLED Gold",
+            createdAt = 8L,
+            updatedAt = 8L,
+            isBuiltInPreset = true,
+            config = PersonalizationConfig(
+                activeThemeId = "preset_carbon_oled_gold",
+                activeThemeName = "Carbon OLED Gold",
+                themeMode = AppThemeMode.DARK,
+                useCustomColors = true,
+                primaryColorArgb = 0xFFF59E0BL,
+                secondaryColorArgb = 0xFFFBBF24L,
+                accentColorArgb = 0xFFFDE68AL,
+                homeDialer = HomeDialerConfig(
+                    backgroundStyle = AppBackgroundStyle.THEME_SOLID,
+                    dialpadButtonShape = ButtonShapeStyle.CIRCLE,
+                    dialpadButtonStyle = DialpadButtonVisualStyle.OUTLINED_GLOW,
+                    dialpadGlassSheet = false,
+                    callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE,
+                    useCustomDialerAccent = true,
+                    customDialpadAccentArgb = 0xFFF59E0BL,
+                    customCallButtonColorArgb = 0xFFD97706L
+                ),
+                contacts = ContactsAppearanceConfig(
+                    avatarShape = ButtonShapeStyle.CIRCLE,
+                    cardCornerRadiusDp = 18f,
+                    showAvatarGlowRing = true
+                ),
+                typography = TypographyConfig(fontFamily = StudioFontFamily.PLAYFAIR_DISPLAY)
+            )
+        ),
+        SavedCustomTheme(
+            id = "preset_rose_quartz_light",
+            name = "Rose Quartz Light",
+            createdAt = 9L,
+            updatedAt = 9L,
+            isBuiltInPreset = true,
+            config = PersonalizationConfig(
+                activeThemeId = "preset_rose_quartz_light",
+                activeThemeName = "Rose Quartz Light",
+                themeMode = AppThemeMode.LIGHT,
+                useCustomColors = true,
+                primaryColorArgb = 0xFFE11D48L,
+                secondaryColorArgb = 0xFFFB7185L,
+                accentColorArgb = 0xFFF43F5EL,
+                homeDialer = HomeDialerConfig(
+                    backgroundStyle = AppBackgroundStyle.THEME_SOLID,
+                    dialpadButtonShape = ButtonShapeStyle.CIRCLE,
+                    dialpadButtonStyle = DialpadButtonVisualStyle.SOFT_TINT,
+                    dialpadGlassSheet = true,
+                    callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE,
+                    useCustomDialerAccent = true,
+                    customDialpadAccentArgb = 0xFFE11D48L,
+                    customCallButtonColorArgb = 0xFFE11D48L
+                ),
+                callHistory = CallHistoryAppearanceConfig(
+                    layoutStyle = CallHistoryLayoutStyle.GLASS_CARDS,
+                    directionIconStyle = CallDirectionIconStyle.BADGE_PILLS
+                ),
+                typography = TypographyConfig(fontFamily = StudioFontFamily.PLUS_JAKARTA_SANS)
+            )
+        ),
+        SavedCustomTheme(
+            id = "preset_mint_breeze_light",
+            name = "Mint Breeze Light",
+            createdAt = 10L,
+            updatedAt = 10L,
+            isBuiltInPreset = true,
+            config = PersonalizationConfig(
+                activeThemeId = "preset_mint_breeze_light",
+                activeThemeName = "Mint Breeze Light",
+                themeMode = AppThemeMode.LIGHT,
+                useCustomColors = true,
+                primaryColorArgb = 0xFF059669L,
+                secondaryColorArgb = 0xFF10B981L,
+                accentColorArgb = 0xFF14B8A6L,
+                homeDialer = HomeDialerConfig(
+                    backgroundStyle = AppBackgroundStyle.ARCTIC_CYAN,
+                    dialpadButtonShape = ButtonShapeStyle.ROUNDED_SQUIRCLE,
+                    dialpadButtonStyle = DialpadButtonVisualStyle.SOFT_TINT,
+                    dialpadGlassSheet = true,
+                    callButtonStyle = DialpadCallButtonStyle.CLASSIC_PHONE,
+                    useCustomDialerAccent = true,
+                    customDialpadAccentArgb = 0xFF059669L,
+                    customCallButtonColorArgb = 0xFF10B981L
+                ),
+                typography = TypographyConfig(fontFamily = StudioFontFamily.OUTFIT)
+            )
+        ),
+        SavedCustomTheme(
+            id = "preset_nordic_slate",
+            name = "Nordic Slate Minimal",
+            createdAt = 11L,
+            updatedAt = 11L,
+            isBuiltInPreset = true,
+            config = PersonalizationConfig(
+                activeThemeId = "preset_nordic_slate",
+                activeThemeName = "Nordic Slate Minimal",
+                themeMode = AppThemeMode.DARK,
+                useCustomColors = true,
+                primaryColorArgb = 0xFF64748BL,
+                secondaryColorArgb = 0xFF94A3B8L,
+                accentColorArgb = 0xFF38BDF8L,
+                homeDialer = HomeDialerConfig(
+                    backgroundStyle = AppBackgroundStyle.THEME_SOLID,
+                    dialpadButtonShape = ButtonShapeStyle.SOFT_SQUARE,
+                    dialpadButtonStyle = DialpadButtonVisualStyle.CLEAN_SOLID,
+                    dialpadGlassSheet = false,
+                    callButtonStyle = DialpadCallButtonStyle.MINIMAL_OUTLINE,
+                    useCustomDialerAccent = true,
+                    customDialpadAccentArgb = 0xFF38BDF8L,
+                    customCallButtonColorArgb = 0xFF38BDF8L
+                ),
+                callHistory = CallHistoryAppearanceConfig(
+                    layoutStyle = CallHistoryLayoutStyle.COMPACT_DENSE,
+                    directionIconStyle = CallDirectionIconStyle.MINIMAL_DOTS
+                ),
+                typography = TypographyConfig(fontFamily = StudioFontFamily.JETBRAINS_MONO)
             )
         ),
         SavedCustomTheme(

@@ -325,11 +325,11 @@ class P0CustomizationReleaseAccessRobolectricTest {
             .performScrollTo()
             .performClick()
         composeTestRule.waitUntil(3_000L) {
-            PersonalizationManager.appliedConfig.value.homeDialer.callButtonStyle == DialpadCallButtonStyle.DEVASHISH_PHOTO
+            PersonalizationManager.appliedConfig.value.homeDialer.callButtonStyle == DialpadCallButtonStyle.CLASSIC_PHONE
         }
         val resetReloaded = PersonalizationManager.reloadFromStorage(context)
-        assertEquals(DialpadCallButtonStyle.DEVASHISH_PHOTO, resetReloaded.homeDialer.callButtonStyle)
-        assertEquals(DialpadCallButtonStyle.DEVASHISH_PHOTO, PersonalizationConfig().homeDialer.callButtonStyle)
+        assertEquals(DialpadCallButtonStyle.CLASSIC_PHONE, resetReloaded.homeDialer.callButtonStyle)
+        assertEquals(DialpadCallButtonStyle.CLASSIC_PHONE, PersonalizationConfig().homeDialer.callButtonStyle)
     }
 
     @Test

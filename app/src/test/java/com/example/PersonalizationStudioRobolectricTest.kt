@@ -377,7 +377,7 @@ class PersonalizationStudioRobolectricTest {
         assertEquals(AppThemeMode.FOLLOW_SYSTEM, resetConfig.themeMode)
         assertFalse(resetConfig.useCustomColors)
         assertEquals(AppBackgroundStyle.THEME_SOLID, resetConfig.homeDialer.backgroundStyle)
-        assertEquals(DialpadCallButtonStyle.DEVASHISH_PHOTO, resetConfig.homeDialer.callButtonStyle)
+        assertEquals(DialpadCallButtonStyle.CLASSIC_PHONE, resetConfig.homeDialer.callButtonStyle)
     }
 
     @Test
@@ -385,11 +385,11 @@ class PersonalizationStudioRobolectricTest {
         // Confirm custom boy-with-handset call button drawable exists
         assertTrue(R.drawable::class.java.fields.any { it.name == "het_phone_call_button" })
 
-        // Confirm Devashish Photo (default) plus all 8 styled presets exist in order
+        // Confirm Classic Phone (default) plus optional Devashish Photo and styled presets exist in order
         assertEquals(
             listOf(
-                DialpadCallButtonStyle.DEVASHISH_PHOTO,
                 DialpadCallButtonStyle.CLASSIC_PHONE,
+                DialpadCallButtonStyle.DEVASHISH_PHOTO,
                 DialpadCallButtonStyle.LIQUID_GLASS,
                 DialpadCallButtonStyle.NEON_BLUE,
                 DialpadCallButtonStyle.PREMIUM_3D,
@@ -462,21 +462,21 @@ class PersonalizationStudioRobolectricTest {
         val reloaded = PersonalizationManager.reloadFromStorage(context)
         assertEquals(DialpadCallButtonStyle.AURORA_GLASS, reloaded.homeDialer.callButtonStyle)
 
-        // Reset to Default and confirm Devashish Photo is restored and persisted
+        // Reset to Default and confirm Classic Phone is restored and persisted
         composeTestRule.onNodeWithTag("home_pick_wallpaper_photo_btn").performScrollTo()
         composeTestRule.onNodeWithTag("call_button_reset_btn")
             .performScrollTo()
             .performClick()
         composeTestRule.waitUntil(3_000L) {
-            PersonalizationManager.appliedConfig.value.homeDialer.callButtonStyle == DialpadCallButtonStyle.DEVASHISH_PHOTO
+            PersonalizationManager.appliedConfig.value.homeDialer.callButtonStyle == DialpadCallButtonStyle.CLASSIC_PHONE
         }
 
         assertEquals(
-            DialpadCallButtonStyle.DEVASHISH_PHOTO,
+            DialpadCallButtonStyle.CLASSIC_PHONE,
             PersonalizationManager.appliedConfig.value.homeDialer.callButtonStyle
         )
         val reloadedAfterReset = PersonalizationManager.reloadFromStorage(context)
-        assertEquals(DialpadCallButtonStyle.DEVASHISH_PHOTO, reloadedAfterReset.homeDialer.callButtonStyle)
+        assertEquals(DialpadCallButtonStyle.CLASSIC_PHONE, reloadedAfterReset.homeDialer.callButtonStyle)
     }
 
     @Test

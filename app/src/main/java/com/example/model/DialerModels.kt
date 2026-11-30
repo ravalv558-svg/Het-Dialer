@@ -193,6 +193,30 @@ data class SpeedDialEntry(
         }
 }
 
+data class PinnedFavoriteEntry(
+    val id: String,
+    val contactId: Long? = null,
+    val displayName: String,
+    val phoneNumber: String,
+    val photoUri: String? = null,
+    val speedDialDigit: Int? = null,
+    val isSystemStarred: Boolean = false
+) {
+    val initial: String
+        get() {
+            val trimmed = displayName.trim()
+            if (trimmed.isEmpty()) return "#"
+            return trimmed.first().uppercaseChar().toString()
+        }
+
+    val shortName: String
+        get() {
+            val base = displayName.trim()
+            if (base.isEmpty()) return phoneNumber
+            return base.split(Regex("\\s+")).firstOrNull().orEmpty().ifBlank { base }
+        }
+}
+
 data class ContactFormData(
     val contactId: Long? = null,
     val rawContactId: Long? = null,

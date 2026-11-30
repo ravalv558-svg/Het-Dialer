@@ -1300,6 +1300,12 @@ class DialerRepository(private val context: Context) {
         true
     }
 
+    fun loadLocalBlockedNumbersPublic(): List<BlockedNumberEntry> = loadLocalBlockedNumbers()
+
+    fun replaceLocalBlockedNumbers(list: List<BlockedNumberEntry>) {
+        saveLocalBlockedNumbers(list)
+    }
+
     private fun saveLocalBlockedNumbers(list: List<BlockedNumberEntry>) {
         val arr = JSONArray()
         list.forEach { item ->
@@ -1693,6 +1699,97 @@ class DialerRepository(private val context: Context) {
         prefs.edit().putBoolean("seen_default_dialer_prompt", true).apply()
     }
 
+    fun isBlockUnknownPrivateEnabled(): Boolean =
+        prefs.getBoolean("block_unknown_private_numbers", false)
+
+    fun setBlockUnknownPrivateEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("block_unknown_private_numbers", enabled).apply()
+    }
+
+    fun hasCompletedOnboarding(): Boolean =
+        prefs.getBoolean("has_completed_onboarding_v13", false)
+
+    fun markOnboardingCompleted() {
+        prefs.edit().putBoolean("has_completed_onboarding_v13", true).apply()
+    }
+
+    fun getLastAppBackupTimestamp(): Long =
+        prefs.getLong("last_app_json_backup_time", 0L)
+
+    fun setLastAppBackupTimestamp(timestamp: Long) {
+        prefs.edit().putLong("last_app_json_backup_time", timestamp).apply()
+    }
+
+    fun loadPinnedFavorites(): List<com.example.model.PinnedFavoriteEntry> {
+        val raw = prefs.getString("pinned_favorites_v13_json", null)?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    val phone = obj.optString("phoneNumber", "").trim()
+                    if (id.isEmpty() || phone.isEmpty()) continue
+                    add(
+                        com.example.model.PinnedFavoriteEntry(
+                            id = id,
+                            contactId = if (obj.has("contactId") && !obj.isNull("contactId")) {
+                                obj.optLong("contactId", -1L).takeIf { it > 0L }
+                            } else {
+                                null
+                            },
+                            displayName = obj.optString("displayName", phone).ifBlank { phone },
+                            phoneNumber = phone,
+                            photoUri = obj.optString("photoUri", "").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun savePinnedFavorites(entries: List<com.example.model.PinnedFavoriteEntry>) {
+        val arr = JSONArray()
+        entries.forEach { entry ->
+            val obj = JSONObject().apply {
+                put("id", entry.id)
+                entry.contactId?.let { put("contactId", it) }
+                put("displayName", entry.displayName)
+                put("phoneNumber", entry.phoneNumber)
+                entry.photoUri?.let { put("photoUri", it) }
+            }
+            arr.put(obj)
+        }
+        prefs.edit().putString("pinned_favorites_v13_json", arr.toString()).apply()
+    }
+
+    fun pinFavoriteEntry(entry: com.example.model.PinnedFavoriteEntry): List<com.example.model.PinnedFavoriteEntry> {
+        val current = loadPinnedFavorites().toMutableList()
+        val key = normalizePhoneKey(entry.phoneNumber)
+        val existingIdx = current.indexOfFirst {
+            it.id == entry.id || (key.isNotEmpty() && normalizePhoneKey(it.phoneNumber) == key)
+        }
+        if (existingIdx >= 0) {
+            current[existingIdx] = entry
+        } else {
+            current.add(0, entry)
+        }
+        savePinnedFavorites(current)
+        return current
+    }
+
+    fun unpinFavoriteEntry(idOrPhone: String): List<com.example.model.PinnedFavoriteEntry> {
+        val norm = normalizePhoneKey(idOrPhone)
+        val updated = loadPinnedFavorites().filterNot {
+            it.id == idOrPhone || (norm.isNotEmpty() && normalizePhoneKey(it.phoneNumber) == norm)
+        }
+        savePinnedFavorites(updated)
+        return updated
+    }
+
     /**
      * Loads Speed Dial assignments for digits 1..9 from app-private backup-excluded prefs,
      * migrating any legacy `pref_speed_dial_2..9` values once if present.
@@ -1770,6 +1867,32 @@ class DialerRepository(private val context: Context) {
         }
         loadSpeedDialEntries()
     }
+
+    fun replaceSpeedDialEntries(entries: Map<Int, SpeedDialEntry>): Map<Int, SpeedDialEntry> =
+        synchronized(speedDialLock) {
+            val editor = prefs.edit()
+            for (digit in SPEED_DIAL_MIN_DIGIT..SPEED_DIAL_MAX_DIGIT) {
+                editor.remove("$SPEED_DIAL_KEY_PREFIX$digit")
+            }
+            entries.forEach { (digit, entry) ->
+                if (digit in SPEED_DIAL_MIN_DIGIT..SPEED_DIAL_MAX_DIGIT && entry.phoneNumber.isNotBlank()) {
+                    val json = JSONObject().apply {
+                        put("digit", digit)
+                        put("phoneNumber", entry.phoneNumber.trim())
+                        put("contactName", entry.contactName.trim())
+                        if (entry.contactId != null && entry.contactId > 0L) {
+                            put("contactId", entry.contactId)
+                        }
+                        if (!entry.photoUri.isNullOrBlank()) {
+                            put("photoUri", entry.photoUri.trim())
+                        }
+                    }
+                    editor.putString("$SPEED_DIAL_KEY_PREFIX$digit", json.toString())
+                }
+            }
+            editor.apply()
+            loadSpeedDialEntries()
+        }
 
     private fun migrateLegacySpeedDialIfNeeded() {
         if (prefs.getBoolean(SPEED_DIAL_LEGACY_MIGRATED_KEY, false)) return

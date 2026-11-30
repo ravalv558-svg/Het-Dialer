@@ -370,6 +370,18 @@ object PersonalizationManager {
         ).sanitize()
     }
 
+    fun restoreFromBackup(
+        context: Context,
+        config: PersonalizationConfig,
+        restoredSavedThemes: List<SavedCustomTheme>
+    ): PersonalizationConfig = synchronized(persistenceLock) {
+        val appContext = context.applicationContext
+        val sanitizedThemes = restoredSavedThemes.filter { !it.isBuiltInPreset }
+        persistSavedThemesList(appContext, sanitizedThemes)
+        _savedThemes.value = sanitizedThemes
+        applyEverywhere(appContext, config)
+    }
+
     private fun persistSavedThemesList(context: Context, themes: List<SavedCustomTheme>) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

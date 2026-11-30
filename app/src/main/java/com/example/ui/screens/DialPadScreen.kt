@@ -167,10 +167,10 @@ fun DialPadScreen(
     val colorScheme = MaterialTheme.colorScheme
     val isGlassSheet = personalization.homeDialer.dialpadGlassSheet
 
-    val accentColor = if (personalization.useCustomColors) {
-        personalization.primaryColor
-    } else {
-        colorScheme.primary
+    val accentColor = when {
+        personalization.homeDialer.useCustomDialerAccent -> personalization.homeDialer.customDialpadAccentColor
+        personalization.useCustomColors -> personalization.primaryColor
+        else -> colorScheme.primary
     }
     val deckSurfaceColor = if (isGlassSheet) {
         colorScheme.surface.copy(
@@ -783,15 +783,15 @@ private fun DialPadGridKey(
         animationSpec = tween(durationMillis = 100),
         label = "dial_grid_key_bg_${keySpec.digit}"
     )
-    val accentColor = if (personalization.useCustomColors) {
-        personalization.primaryColor
-    } else {
-        colorScheme.primary
+    val accentColor = when {
+        homeDialer.useCustomDialerAccent -> homeDialer.customDialpadAccentColor
+        personalization.useCustomColors -> personalization.primaryColor
+        else -> colorScheme.primary
     }
-    val accentBorder = if (personalization.useCustomColors) {
-        personalization.primaryColor.copy(alpha = 0.55f)
-    } else {
-        colorScheme.secondary.copy(alpha = 0.55f)
+    val accentBorder = when {
+        homeDialer.useCustomDialerAccent -> homeDialer.customDialpadAccentColor.copy(alpha = 0.60f)
+        personalization.useCustomColors -> personalization.primaryColor.copy(alpha = 0.55f)
+        else -> colorScheme.secondary.copy(alpha = 0.55f)
     }
     val rippleColor = remember(accentColor, textPrimary, isDarkSurface) {
         lerp(accentColor, textPrimary, if (isDarkSurface) 0.36f else 0.46f)

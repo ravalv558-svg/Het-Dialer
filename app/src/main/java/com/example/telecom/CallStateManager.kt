@@ -561,6 +561,11 @@ object CallStateManager {
         val callId = resolveStableCallId(call)
         val initialState = getCallStateCompat(call)
         val isRinging = initialState == Call.STATE_RINGING
+        val handlePresentation = try {
+            call.details?.handlePresentation ?: android.telecom.TelecomManager.PRESENTATION_ALLOWED
+        } catch (_: Throwable) {
+            android.telecom.TelecomManager.PRESENTATION_ALLOWED
+        }
 
         // Fast in-memory check only on main thread; full disk/BlockedNumberContract check runs on Dispatchers.IO.
         if (isRinging && rawNumber.isNotBlank() && callerCache[rawNumber]?.isBlocked == true) {
@@ -584,8 +589,8 @@ object CallStateManager {
         updateProximitySensorRegistration()
         syncUiState()
 
-        if (isRinging && rawNumber.isNotBlank()) {
-            checkBlockedNumberAsync(appContext, call, rawNumber, repo)
+        if (isRinging) {
+            checkBlockedNumberAsync(appContext, call, rawNumber, handlePresentation, repo)
         }
         triggerCallerLookupIfNeeded(appContext, rawNumber, repo)
     }
@@ -608,11 +613,20 @@ object CallStateManager {
         appContext: Context,
         call: Call,
         rawNumber: String,
+        handlePresentation: Int,
         repo: DialerRepository
     ) {
         scope.launch(Dispatchers.IO) {
             val blocked = try {
-                repo.isNumberBlockedSync(rawNumber)
+                val isUnknownOrPrivate = BlockedNumberMatcher.isUnavailableCallerId(
+                    rawNumber = rawNumber,
+                    numberPresentation = handlePresentation
+                )
+                when {
+                    isUnknownOrPrivate && repo.isBlockUnknownPrivateEnabled() -> true
+                    rawNumber.isNotBlank() -> repo.isNumberBlockedSync(rawNumber)
+                    else -> false
+                }
             } catch (_: Throwable) {
                 false
             }

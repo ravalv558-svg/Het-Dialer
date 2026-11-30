@@ -78,6 +78,7 @@ import com.example.model.ContactItem
 import com.example.model.ContactSortOrder
 import com.example.model.DuplicateContactGroup
 import com.example.ui.components.ContactCircleAvatar
+import com.example.ui.components.DialerEmptyStateCard
 import com.example.ui.personalization.LiquidGlassBackdrop
 import com.example.ui.theme.ColorOsGreen
 import com.example.ui.theme.ColorOsStarGold
@@ -807,19 +808,45 @@ fun ContactsTabScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 48.dp, horizontal = 24.dp),
+                                        .padding(vertical = 24.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = if (searchQuery.isNotBlank() || favoritesOnlyFilter) {
-                                            "No matching contacts found"
-                                        } else {
-                                            "No contacts on this device yet. Tap + to create one."
-                                        },
-                                        color = textSecondary,
-                                        fontSize = 15.sp,
-                                        textAlign = TextAlign.Center
-                                    )
+                                    when {
+                                        searchQuery.isNotBlank() -> {
+                                            DialerEmptyStateCard(
+                                                icon = Icons.Default.Search,
+                                                title = "No matching contacts",
+                                                subtitle = "Try a different name, company, or phone number.",
+                                                accentColor = primaryAccent,
+                                                actionLabel = "Clear search",
+                                                onActionClick = { searchQuery = "" },
+                                                testTag = "contacts_search_empty_state"
+                                            )
+                                        }
+                                        favoritesOnlyFilter -> {
+                                            DialerEmptyStateCard(
+                                                icon = Icons.Filled.Star,
+                                                title = "No favorite contacts yet",
+                                                subtitle = "Star your closest contacts to see them here and reach them in a single tap.",
+                                                accentColor = ColorOsStarGold,
+                                                actionLabel = "Browse all contacts",
+                                                onActionClick = { favoritesOnlyFilter = false },
+                                                testTag = "contacts_favorites_empty_state"
+                                            )
+                                        }
+                                        else -> {
+                                            DialerEmptyStateCard(
+                                                icon = Icons.Filled.Person,
+                                                title = "No contacts yet",
+                                                subtitle = "Create a contact or import a .vcf file from Settings to build your address book.",
+                                                accentColor = primaryAccent,
+                                                actionLabel = "Create Contact",
+                                                actionIcon = Icons.Default.Add,
+                                                onActionClick = onAddContactClick,
+                                                testTag = "contacts_empty_state"
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -32,6 +32,12 @@ jobs:
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager "platforms;android-36" "build-tools;36.0.0" > /dev/null 2>&1 || true
 
+      - name: Restore the permanent debug keystore
+        run: |
+          if [ -f debug.keystore.b64 ]; then
+            base64 -d debug.keystore.b64 > debug.keystore
+          fi
+
       - name: Generate the project debug keystore if missing
         run: |
           if [ ! -f debug.keystore ]; then

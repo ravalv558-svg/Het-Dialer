@@ -44,12 +44,16 @@ jobs:
             keytool -genkeypair -v -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Copy the permanent key to the release alias name
+        run: |
+          cp debug.keystore release.keystore
+          keytool -changealias -keystore release.keystore -storepass android -keypass android -alias androiddebugkey -destalias upload
+
       - name: Build the release APK signed with the permanent keystore
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/debug.keystore
+          KEYSTORE_PATH: ${{ github.workspace }}/release.keystore
           STORE_PASSWORD: android
           KEY_PASSWORD: android
-          KEY_ALIAS: androiddebugkey
         run: gradle assembleRelease --stacktrace
 
       - name: Rename the APK to Phone.apk

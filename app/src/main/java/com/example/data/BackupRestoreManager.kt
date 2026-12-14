@@ -28,7 +28,7 @@ data class AppBackupSummary(
 )
 
 /**
- * Local JSON Backup & Restore manager for HET Dialer v1.3.0.
+ * Local JSON Backup & Restore manager for HET Dialer.
  * Uses Android Storage Access Framework (SAF) document URIs so zero broad storage
  * permissions are required.
  */
@@ -54,7 +54,7 @@ object BackupRestoreManager {
             val root = JSONObject().apply {
                 put("format", BACKUP_FORMAT_ID)
                 put("schemaVersion", BACKUP_SCHEMA_VERSION)
-                put("appVersion", "1.3.0")
+                put("appVersion", com.example.BuildConfig.VERSION_NAME)
                 put("exportedAt", System.currentTimeMillis())
 
                 put("personalization", personalization.toJson())

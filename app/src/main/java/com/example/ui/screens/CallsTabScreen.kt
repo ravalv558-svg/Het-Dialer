@@ -15,6 +15,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -551,11 +553,12 @@ fun CallsTabScreen(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            text = "Edit",
-                                            color = textPrimary,
+                                            text = "Clear call history",
+                                            color = if (callLogs.isNotEmpty()) textPrimary else textSecondary.copy(alpha = 0.55f),
                                             fontSize = 16.sp
                                         )
                                     },
+                                    enabled = callLogs.isNotEmpty(),
                                     onClick = {
                                         showOverflowMenu = false
                                         if (callLogs.isNotEmpty()) {
@@ -813,42 +816,51 @@ fun CallsTabScreen(
 
             // Call History / Insights Content
             if (!hasCallLogPermission) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(horizontal = 28.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "Call history permission required",
-                        color = textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Grant Call Log permission to view your incoming, outgoing, and missed calls.",
-                        color = textSecondary,
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Button(
-                        onClick = onRequestCallLogPermission,
-                        colors = ButtonDefaults.buttonColors(containerColor = ColorOsGreen),
-                        modifier = Modifier.testTag("grant_call_log_permission_btn")
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Text("Allow Call Log Access", color = ColorOsWhite)
+                        DialerEmptyStateCard(
+                            icon = Icons.Default.History,
+                            title = "Call log access needed",
+                            subtitle = "Allow Call Log permission so HET Dialer can display your recent calls, missed alerts, and call insights.",
+                            accentColor = dialPadAccent,
+                            compact = isDialPadExpanded,
+                            testTag = "call_log_permission_empty_state"
+                        )
+                        Button(
+                            onClick = onRequestCallLogPermission,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ColorOsGreen),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("grant_call_log_permission_btn")
+                        ) {
+                            Text(
+                                text = "Allow Call Log Access",
+                                color = ColorOsWhite,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             } else {
                 AnimatedContent(
                     targetState = activeSection == CallsTopSection.INSIGHTS && !isSearchActive,
                     transitionSpec = {
-                        fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
+                        val fadeSpring = spring<Float>(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                        (fadeIn(animationSpec = fadeSpring) + scaleIn(initialScale = 0.985f, animationSpec = fadeSpring)) togetherWith
+                            fadeOut(animationSpec = tween(160))
                     },
                     label = "calls_history_or_insights",
                     modifier = Modifier
@@ -917,8 +929,11 @@ fun CallsTabScreen(
                         }
 
                         val callHistoryBottomPadding by animateDpAsState(
-                            targetValue = if (isDialPadExpanded) 430.dp else 92.dp,
-                            animationSpec = tween(durationMillis = 220),
+                            targetValue = if (isDialPadExpanded) 432.dp else 104.dp,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
                             label = "call_history_bottom_padding"
                         )
 
@@ -1165,23 +1180,40 @@ fun CallsTabScreen(
             }
         }
 
-        // Expandable OPPO ColorOS 16 Dialpad Sheet
+        // Expandable OPPO ColorOS 16 Dialpad Sheet with smooth spring transition
         AnimatedVisibility(
             visible = isDialPadExpanded,
             enter = slideInVertically(
                 initialOffsetY = { fullHeight -> fullHeight },
-                animationSpec = tween(240)
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
             ) + expandVertically(
                 expandFrom = Alignment.Bottom,
-                animationSpec = tween(240)
-            ) + fadeIn(tween(200)),
+                animationSpec = spring(
+                    dampingRatio = 0.88f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ) + fadeIn(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ),
             exit = slideOutVertically(
                 targetOffsetY = { fullHeight -> fullHeight },
-                animationSpec = tween(220)
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
             ) + shrinkVertically(
                 shrinkTowards = Alignment.Bottom,
-                animationSpec = tween(220)
-            ) + fadeOut(tween(180)),
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ) + fadeOut(animationSpec = tween(160)),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             val dialSimStatusLabel = remember(simAccounts, outgoingSimPreference) {
@@ -1236,12 +1268,23 @@ fun CallsTabScreen(
         }
 
         // Floating Dialpad Re-Expand Button when collapsed (hidden on Insights view)
-        if (!isDialPadExpanded && activeSection != CallsTopSection.INSIGHTS) {
+        AnimatedVisibility(
+            visible = !isDialPadExpanded && activeSection != CallsTopSection.INSIGHTS,
+            enter = scaleIn(
+                initialScale = 0.82f,
+                animationSpec = spring(
+                    dampingRatio = 0.64f,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ) + fadeIn(tween(180)),
+            exit = scaleOut(targetScale = 0.82f, animationSpec = tween(140)) + fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 22.dp, bottom = 18.dp)
+        ) {
             val fabShape = PersonalizationManager.shapeFor(personalization.homeDialer.dialpadButtonShape, 58f)
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 24.dp, bottom = 20.dp)
                     .size(58.dp)
                     .shadow(8.dp, fabShape, spotColor = dialPadAccent.copy(alpha = 0.5f))
                     .clip(fabShape)

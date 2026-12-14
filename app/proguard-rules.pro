@@ -150,3 +150,14 @@
     public static ** valueOf(java.lang.String);
     <fields>;
 }
+-keep enum com.example.model.CallDirection {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+    <fields>;
+}
+-keep enum com.example.ui.components.DialerBottomTab {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+    <fields>;
+}
+

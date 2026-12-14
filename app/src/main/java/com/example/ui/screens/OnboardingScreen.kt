@@ -189,7 +189,7 @@ fun OnboardingScreen(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = "HET Dialer v1.3",
+                            text = "HET Dialer v1.4",
                             color = colorScheme.onSurface,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold

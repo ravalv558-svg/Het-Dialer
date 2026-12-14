@@ -359,9 +359,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectBottomTab(tabIndex: Int) {
+        val clamped = com.example.ui.components.DialerBottomTab.clampIndex(tabIndex)
         _uiState.update {
             it.copy(
-                selectedBottomTab = tabIndex,
+                selectedBottomTab = clamped,
                 subScreen = DialerSubScreen.None
             )
         }

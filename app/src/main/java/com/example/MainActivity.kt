@@ -10,12 +10,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -84,8 +90,10 @@ import com.example.telecom.SmartIslandExpansionMode
 import com.example.ui.components.CallSmartIslandHost
 import com.example.ui.components.ColorOsBottomNavigationBar
 import com.example.ui.components.ColorOsOpening3DSplash
+import com.example.ui.components.DialerBottomTab
 import com.example.ui.components.SimSelectionDialog
 import com.example.ui.components.SmartIslandOverlayPermissionBanner
+import com.example.ui.personalization.LiquidGlassBackdrop
 import com.example.ui.personalization.PersonalizationStudioHost
 import com.example.ui.screens.BlockedNumbersScreen
 import com.example.ui.screens.CallsTabScreen
@@ -101,6 +109,7 @@ import com.example.ui.screens.formatIncomingBannerSubtitle
 import com.example.ui.theme.ColorOsGreen
 import com.example.ui.theme.ColorOsRed
 import com.example.ui.theme.ColorOsWhite
+import com.example.ui.theme.LocalPersonalizationConfig
 import com.example.ui.theme.MyApplicationTheme
 import com.example.viewmodel.DialerSubScreen
 import com.example.viewmodel.DialerViewModel
@@ -867,120 +876,151 @@ fun ColorDialerRoot(
                 }
 
                 DialerSubScreen.None -> {
-                    Scaffold(
-                        modifier = Modifier.fillMaxSize(),
-                        containerColor = MaterialTheme.colorScheme.background,
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                        bottomBar = {
-                            ColorOsBottomNavigationBar(
-                                selectedTab = uiState.selectedBottomTab,
-                                onSelectTab = { tab -> viewModel.selectBottomTab(tab) }
-                            )
-                        }
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(innerPadding)
-                        ) {
-                            if (uiState.selectedBottomTab == 0) {
-                                CallsTabScreen(
-                                    callLogs = uiState.callLogs,
-                                    contacts = uiState.contacts,
-                                    dialInput = uiState.dialInput,
-                                    formattedDialInput = uiState.formattedDialInput,
-                                    isDialPadExpanded = uiState.isDialPadExpanded,
-                                    hasCallLogPermission = uiState.hasCallLogPermission,
-                                    isDefaultDialer = uiState.isDefaultDialer,
-                                    onDialDigit = { viewModel.onDialDigit(it) },
-                                    onSetDialInput = { viewModel.onPasteDialInput(it) },
-                                    onBackspace = { viewModel.onBackspace() },
-                                    onClearDialInput = { viewModel.onClearDialInput() },
-                                    onToggleDialPad = { viewModel.toggleDialPad(it) },
-                                    onPlaceCall = { number -> initiateCall(number) },
-                                    onOpenCallDetails = { log -> viewModel.openCallLogDetails(log) },
-                                    onOpenContactDetails = { contactId ->
-                                        viewModel.openContactDetailById(contactId)
-                                    },
-                                    onDeleteCallLogItem = { logId ->
-                                        viewModel.deleteCallLogEntry(logId)
-                                    },
-                                    onClearAllCallHistory = {
-                                        viewModel.clearAllCallHistory()
-                                    },
-                                    onCreateContactWithNumber = { num ->
-                                        viewModel.openNewContactForm(prefilledNumber = num)
-                                    },
-                                    onOpenSettings = { viewModel.openSettingsScreen() },
-                                    onOpenPersonalizationStudio = { viewModel.openPersonalizationStudio() },
-                                    onOpenBlockedNumbers = { viewModel.openBlockedNumbersScreen() },
-                                    onOpenManageContacts = { viewModel.selectBottomTab(1) },
-                                    onRequestCallLogPermission = {
-                                        callLogPermissionLauncher.launch(
-                                            arrayOf(
-                                                Manifest.permission.READ_CALL_LOG,
-                                                Manifest.permission.WRITE_CALL_LOG,
-                                                Manifest.permission.READ_PHONE_STATE,
-                                                Manifest.permission.READ_CONTACTS
-                                            )
-                                        )
-                                    },
-                                    onRequestDefaultDialerRole = { requestDefaultDialerRole() },
-                                    speedDialEntries = uiState.speedDialEntries,
-                                    onOpenSpeedDialSettings = { digit ->
-                                        viewModel.openSpeedDialScreen(
-                                            initialSelectedDigit = digit,
-                                            returnToSettings = false
-                                        )
-                                    },
-                                    incomingCallPermissionStatus = uiState.incomingCallPermissionStatus,
-                                    onOpenNotificationSettings = { handleOpenNotificationSettings() },
-                                    onOpenFullScreenIntentSettings = { handleOpenFullScreenIntentSettings() },
-                                    simAccounts = uiState.simAccounts,
-                                    outgoingSimPreference = uiState.outgoingSimPreference,
-                                    pinnedFavorites = uiState.pinnedFavorites,
-                                    onPinFavoriteContact = { contact -> viewModel.pinFavoriteContact(contact) },
-                                    onPinFavoriteNumber = { name, number, photoUri, contactId ->
-                                        viewModel.pinFavoriteNumber(name, number, photoUri, contactId)
-                                    },
-                                    onUnpinFavorite = { fav -> viewModel.unpinFavorite(fav) }
+                    val personalization = LocalPersonalizationConfig.current
+                    val activeBottomTab = DialerBottomTab.fromIndex(uiState.selectedBottomTab)
+                    LiquidGlassBackdrop(
+                        config = personalization,
+                        forceStudioAtmosphere = false,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Scaffold(
+                            modifier = Modifier.fillMaxSize(),
+                            containerColor = Color.Transparent,
+                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                            bottomBar = {
+                                ColorOsBottomNavigationBar(
+                                    selectedTab = activeBottomTab.index,
+                                    onSelectTab = { tab -> viewModel.selectBottomTab(tab) }
                                 )
-                            } else {
-                                ContactsTabScreen(
-                                    contacts = uiState.contacts,
-                                    recentlyViewedContacts = uiState.recentlyViewedContacts,
-                                    duplicateGroups = uiState.duplicateGroups,
-                                    recycleBinCount = uiState.recycleBinContacts.size,
-                                    sortOrder = uiState.sortOrder,
-                                    myProfile = uiState.myProfile,
-                                    hasContactsPermission = uiState.hasContactsPermission,
-                                    onOpenContact = { contactId ->
-                                        viewModel.openContactDetailById(contactId)
+                            }
+                        ) { innerPadding ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(innerPadding)
+                            ) {
+                                AnimatedContent(
+                                    targetState = activeBottomTab,
+                                    transitionSpec = {
+                                        val movingForward = targetState.index > initialState.index
+                                        val slideSpec = spring<androidx.compose.ui.unit.IntOffset>(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                        val fadeSpec = spring<Float>(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                        if (movingForward) {
+                                            (slideInHorizontally(animationSpec = slideSpec) { it / 6 } + fadeIn(fadeSpec)) togetherWith
+                                                (slideOutHorizontally(animationSpec = slideSpec) { -it / 6 } + fadeOut(fadeSpec))
+                                        } else {
+                                            (slideInHorizontally(animationSpec = slideSpec) { -it / 6 } + fadeIn(fadeSpec)) togetherWith
+                                                (slideOutHorizontally(animationSpec = slideSpec) { it / 6 } + fadeOut(fadeSpec))
+                                        }
                                     },
-                                    onAddContactClick = { viewModel.openNewContactForm() },
-                                    onChangeSortOrder = { order -> viewModel.changeSortOrder(order) },
-                                    onSaveMyProfile = { form -> viewModel.saveMyProfile(form) },
-                                    onMergeDuplicateGroup = { group -> viewModel.mergeDuplicateGroup(group) },
-                                    onImportContactsVcf = {
-                                        importVcfLauncher.launch(arrayOf("text/x-vcard", "text/vcard", "*/*"))
-                                    },
-                                    onExportContactsVcf = {
-                                        exportVcfLauncher.launch("contacts_backup.vcf")
-                                    },
-                                    onManualSyncContacts = { viewModel.triggerManualContactsSync() },
-                                    onOpenRecycleBin = { viewModel.openRecycleBinScreen() },
-                                    onOpenSettings = { viewModel.openSettingsScreen() },
-                                    onOpenPersonalizationStudio = { viewModel.openPersonalizationStudio() },
-                                    onRequestContactsPermission = {
-                                        contactsPermissionLauncher.launch(
-                                            arrayOf(
-                                                Manifest.permission.READ_CONTACTS,
-                                                Manifest.permission.WRITE_CONTACTS
-                                            )
+                                    label = "main_bottom_tab_transition"
+                                ) { tab ->
+                                    if (tab == DialerBottomTab.PHONE) {
+                                        CallsTabScreen(
+                                            callLogs = uiState.callLogs,
+                                            contacts = uiState.contacts,
+                                            dialInput = uiState.dialInput,
+                                            formattedDialInput = uiState.formattedDialInput,
+                                            isDialPadExpanded = uiState.isDialPadExpanded,
+                                            hasCallLogPermission = uiState.hasCallLogPermission,
+                                            isDefaultDialer = uiState.isDefaultDialer,
+                                            onDialDigit = { viewModel.onDialDigit(it) },
+                                            onSetDialInput = { viewModel.onPasteDialInput(it) },
+                                            onBackspace = { viewModel.onBackspace() },
+                                            onClearDialInput = { viewModel.onClearDialInput() },
+                                            onToggleDialPad = { viewModel.toggleDialPad(it) },
+                                            onPlaceCall = { number -> initiateCall(number) },
+                                            onOpenCallDetails = { log -> viewModel.openCallLogDetails(log) },
+                                            onOpenContactDetails = { contactId ->
+                                                viewModel.openContactDetailById(contactId)
+                                            },
+                                            onDeleteCallLogItem = { logId ->
+                                                viewModel.deleteCallLogEntry(logId)
+                                            },
+                                            onClearAllCallHistory = {
+                                                viewModel.clearAllCallHistory()
+                                            },
+                                            onCreateContactWithNumber = { num ->
+                                                viewModel.openNewContactForm(prefilledNumber = num)
+                                            },
+                                            onOpenSettings = { viewModel.openSettingsScreen() },
+                                            onOpenPersonalizationStudio = { viewModel.openPersonalizationStudio() },
+                                            onOpenBlockedNumbers = { viewModel.openBlockedNumbersScreen() },
+                                            onOpenManageContacts = { viewModel.selectBottomTab(1) },
+                                            onRequestCallLogPermission = {
+                                                callLogPermissionLauncher.launch(
+                                                    arrayOf(
+                                                        Manifest.permission.READ_CALL_LOG,
+                                                        Manifest.permission.WRITE_CALL_LOG,
+                                                        Manifest.permission.READ_PHONE_STATE,
+                                                        Manifest.permission.READ_CONTACTS
+                                                    )
+                                                )
+                                            },
+                                            onRequestDefaultDialerRole = { requestDefaultDialerRole() },
+                                            speedDialEntries = uiState.speedDialEntries,
+                                            onOpenSpeedDialSettings = { digit ->
+                                                viewModel.openSpeedDialScreen(
+                                                    initialSelectedDigit = digit,
+                                                    returnToSettings = false
+                                                )
+                                            },
+                                            incomingCallPermissionStatus = uiState.incomingCallPermissionStatus,
+                                            onOpenNotificationSettings = { handleOpenNotificationSettings() },
+                                            onOpenFullScreenIntentSettings = { handleOpenFullScreenIntentSettings() },
+                                            simAccounts = uiState.simAccounts,
+                                            outgoingSimPreference = uiState.outgoingSimPreference,
+                                            pinnedFavorites = uiState.pinnedFavorites,
+                                            onPinFavoriteContact = { contact -> viewModel.pinFavoriteContact(contact) },
+                                            onPinFavoriteNumber = { name, number, photoUri, contactId ->
+                                                viewModel.pinFavoriteNumber(name, number, photoUri, contactId)
+                                            },
+                                            onUnpinFavorite = { fav -> viewModel.unpinFavorite(fav) }
+                                        )
+                                    } else {
+                                        ContactsTabScreen(
+                                            contacts = uiState.contacts,
+                                            recentlyViewedContacts = uiState.recentlyViewedContacts,
+                                            duplicateGroups = uiState.duplicateGroups,
+                                            recycleBinCount = uiState.recycleBinContacts.size,
+                                            sortOrder = uiState.sortOrder,
+                                            myProfile = uiState.myProfile,
+                                            hasContactsPermission = uiState.hasContactsPermission,
+                                            onOpenContact = { contactId ->
+                                                viewModel.openContactDetailById(contactId)
+                                            },
+                                            onAddContactClick = { viewModel.openNewContactForm() },
+                                            onChangeSortOrder = { order -> viewModel.changeSortOrder(order) },
+                                            onSaveMyProfile = { form -> viewModel.saveMyProfile(form) },
+                                            onMergeDuplicateGroup = { group -> viewModel.mergeDuplicateGroup(group) },
+                                            onImportContactsVcf = {
+                                                importVcfLauncher.launch(arrayOf("text/x-vcard", "text/vcard", "*/*"))
+                                            },
+                                            onExportContactsVcf = {
+                                                exportVcfLauncher.launch("contacts_backup.vcf")
+                                            },
+                                            onManualSyncContacts = { viewModel.triggerManualContactsSync() },
+                                            onOpenRecycleBin = { viewModel.openRecycleBinScreen() },
+                                            onOpenSettings = { viewModel.openSettingsScreen() },
+                                            onOpenPersonalizationStudio = { viewModel.openPersonalizationStudio() },
+                                            onRequestContactsPermission = {
+                                                contactsPermissionLauncher.launch(
+                                                    arrayOf(
+                                                        Manifest.permission.READ_CONTACTS,
+                                                        Manifest.permission.WRITE_CONTACTS
+                                                    )
+                                                )
+                                            }
                                         )
                                     }
-                                )
+                                }
                             }
                         }
                     }

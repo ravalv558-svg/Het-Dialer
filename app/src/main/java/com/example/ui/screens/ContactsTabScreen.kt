@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -513,35 +514,38 @@ fun ContactsTabScreen(
             }
 
             if (!hasContactsPermission) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(horizontal = 28.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "Contacts permission required",
-                        color = textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Allow Contacts access to load, search, favorite, and manage your contacts.",
-                        color = textSecondary,
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Button(
-                        onClick = onRequestContactsPermission,
-                        colors = ButtonDefaults.buttonColors(containerColor = ColorOsGreen),
-                        modifier = Modifier.testTag("grant_contacts_permission_btn")
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Text("Allow Contacts Access", color = ColorOsWhite)
+                        DialerEmptyStateCard(
+                            icon = Icons.Filled.Person,
+                            title = "Contacts access needed",
+                            subtitle = "Allow Contacts permission so HET Dialer can display, search, favorite, and organize your contacts.",
+                            accentColor = primaryAccent,
+                            testTag = "contacts_permission_empty_state"
+                        )
+                        Button(
+                            onClick = onRequestContactsPermission,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ColorOsGreen),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("grant_contacts_permission_btn")
+                        ) {
+                            Text(
+                                text = "Allow Contacts Access",
+                                color = ColorOsWhite,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             } else {
@@ -552,7 +556,7 @@ fun ContactsTabScreen(
                             .fillMaxSize()
                             .padding(end = 22.dp)
                             .testTag("contacts_list"),
-                        contentPadding = PaddingValues(bottom = 96.dp)
+                        contentPadding = PaddingValues(bottom = 108.dp)
                     ) {
                         if (!isSearchActive) {
                             // ColorOS 16 Duplicate contacts banner card (matches IMG-20261107-WA0013)

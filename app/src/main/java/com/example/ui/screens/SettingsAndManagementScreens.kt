@@ -187,6 +187,7 @@ fun SettingsScreen(
     var showOperatorSettingsDialog by remember { mutableStateOf(false) }
     var showMoreSettingsDialog by remember { mutableStateOf(false) }
     var showLightingSettingsDialog by remember { mutableStateOf(false) }
+    var showAppInfoDialog by remember { mutableStateOf(false) }
     var activePreviewRingtone by remember { mutableStateOf<Ringtone?>(null) }
 
     LaunchedEffect(context) {
@@ -848,11 +849,11 @@ fun SettingsScreen(
                     )
                     ColorOsSettingsSimpleRow(
                         title = "App information",
-                        subtitle = "HET Dialer v1.3.0 · Native Android Phone & Dialer",
+                        subtitle = "HET Dialer v${com.example.BuildConfig.VERSION_NAME} · Native Android Phone & Dialer",
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
-                        onClick = {},
-                        showChevron = false,
+                        onClick = { showAppInfoDialog = true },
+                        showChevron = true,
                         testTag = "settings_app_info_row"
                     )
                 }
@@ -891,6 +892,51 @@ fun SettingsScreen(
 
             item { Spacer(modifier = Modifier.height(20.dp)) }
         }
+    }
+
+    // App Information / About Dialog
+    if (showAppInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showAppInfoDialog = false },
+            containerColor = cardBg,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "About HET Dialer",
+                    color = textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Version ${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE})",
+                        color = textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Package: ${com.example.BuildConfig.APPLICATION_ID}",
+                        color = textSecondary,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "A native Android phone & dialer with T9 keypad search, call blocking, speed-dial favorites, call insights, custom themes, and local backup — with zero ads.",
+                        color = textSecondary,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showAppInfoDialog = false },
+                    modifier = Modifier.testTag("about_dialog_close_btn")
+                ) {
+                    Text("Close", color = ColorOsGreen, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
     }
 
     // Answer/End Calls Settings Dialog

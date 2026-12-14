@@ -44,11 +44,29 @@ jobs:
             keytool -genkeypair -v -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build the debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Build the release APK signed with the permanent keystore
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/debug.keystore
+          STORE_PASSWORD: android
+          KEY_PASSWORD: android
+          KEY_ALIAS: androiddebugkey
+        run: gradle assembleRelease --stacktrace
 
       - name: Rename the APK to Phone.apk
-        run: cp app/build/outputs/apk/debug/app-debug.apk Phone.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Phone.apk
+
+      - name: Verify the release APK
+        run: |
+          ls -lh Phone.apk
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -n 1)
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          "$AAPT" dump badging Phone.apk | head -n 5
+          if "$AAPT" dump xmltree Phone.apk AndroidManifest.xml | grep -i debuggable; then
+            echo "WARNING: debuggable attribute present in manifest"
+          else
+            echo "No debuggable attribute in manifest (release build)"
+          fi
+          "$APKSIGNER" verify --print-certs Phone.apk
 
       - name: Attach Phone.apk to the release for this tag
         if: startsWith(github.ref, 'refs/tags/')
